@@ -97,6 +97,11 @@ Copy the resulting `.tflite` file into `assets/models/` following the naming con
 YOLO26n-seg model exported at 640), then set `kModelName` (file name without extension) and
 `kModelSize` (the export `imgsz`) in `lib/main.dart`.
 
+For landscape and portrait sessions the app uses rectangular exports of the same weights
+(`imgsz=480,640` → `landing_n640x480_<v>.tflite`, `imgsz=640,480` → `landing_n480x640_<v>.tflite`):
+the camera frame is 4:3, so a square input wastes a quarter of the computation on letterbox
+padding. The square model is used when the orientation is automatic.
+
 The plugin copies the model into the app storage on first launch and reuses that copy as
 long as the file name does not change, so every new model needs a new file name. Older
 versions can stay in `assets/models/` as a fallback, but every file there is bundled into

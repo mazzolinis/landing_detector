@@ -67,6 +67,23 @@ const int kModelSize = 640;
 /// '$kModelName' inserisce il valore nella stringa (come std::format in C++).
 const String kModelPath = 'assets/models/$kModelName.tflite';
 
+/// Modelli con ingresso RETTANGOLARE, come il frame della camera (4:3): la rete non elabora più
+/// il bordo nero del letterbox (un quarto dell'ingresso quadrato) → ~20–25% di calcolo in meno.
+/// Stessi pesi del modello quadrato (stesso addestramento a 640), esportati con:
+///   orizzontale (640 di larghezza × 480 di altezza): `yolo export ... imgsz=480,640`
+///   verticale   (480 × 640):                          `yolo export ... imgsz=640,480`
+/// Ognuno va bene solo nel suo orientamento, quindi si usano quando l'orientamento della sessione
+/// è bloccato; con "automatico" resta il modello quadrato. Nome: `<nome>_<L>x<A>` invece di 640.
+const String kModelNameLandscape = 'landing_n640x480_v6';
+const String kModelNamePortrait = 'landing_n480x640_v6';
+
+/// Modello da usare per un orientamento della sessione.
+String modelNameFor(OrientationChoice orientation) => switch (orientation) {
+  OrientationChoice.landscape => kModelNameLandscape,
+  OrientationChoice.portrait => kModelNamePortrait,
+  OrientationChoice.auto => kModelName,
+};
+
 /// Risoluzione dei frame passati alla rete: 4:3 come l'anteprima, lato lungo = imgsz.
 const Size kAnalysisResolution = Size(kModelSize * 1.0, kModelSize * 0.75);
 
@@ -1183,7 +1200,7 @@ class LogFile {
       _hook();
       _sink = file.openWrite();
       path = file.path;
-      debugPrint('SESSIONE $name | modello $kModelName | ${settings.describe()}');
+      debugPrint('SESSIONE $name | modello ${modelNameFor(settings.orientation)} | ${settings.describe()}');
     } catch (e) {
       debugPrint('Log su file non disponibile: $e');
     }
@@ -1295,7 +1312,7 @@ class _StartPageState extends State<StartPage> {
       mainAxisSize: MainAxisSize.min,
       children: [
         Text('Tchoukball Landing', style: theme.textTheme.headlineMedium),
-        Text('modello $kModelName', style: theme.textTheme.bodySmall),
+        Text('modello ${modelNameFor(s.orientation)}', style: theme.textTheme.bodySmall),
       ],
     );
     final startButton = FilledButton.icon(
@@ -1946,7 +1963,7 @@ class _DetectionPageState extends State<DetectionPage> {
         children: [
           // Livello 1: camera + rete (se _showRaw, il plugin disegna anche box e maschere grezzi).
           YOLOView(
-            modelPath: kModelPath,
+            modelPath: 'assets/models/${modelNameFor(widget.settings.orientation)}.tflite',
             task: YOLOTask.segment,
             controller: _controller,
             confidenceThreshold: 0.25,
