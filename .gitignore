@@ -50,6 +50,7 @@ app.*.map.json
 # Claude Code settings
 .claude/settings.local.json
 CLAUDE.md
+DIARIO.md
 
 # Datalogs for Claude
 data_logs/
