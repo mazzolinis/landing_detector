@@ -1,0 +1,518 @@
+// Stato e comportamento della schermata dal vivo, separati dalla grafica.
+//
+// Un ChangeNotifier è un oggetto che avvisa chi lo ascolta quando cambia (come un publisher ROS
+// senza messaggio: "sono cambiato, rileggimi"). La schermata (DetectionPage) si ridisegna a ogni
+// notifyListeners(). Qui stanno sensori, timer, calibrazione, log, audio e disegno a mano;
+// nella schermata e nei suoi widget resta solo come mostrare queste cose.
+
+import 'dart:async'; // StreamSubscription (l'iscrizione a un flusso di eventi, come un subscriber ROS)
+import 'dart:ui' show Offset;
+
+import 'package:audioplayers/audioplayers.dart';
+import 'package:flutter/foundation.dart'; // ChangeNotifier, debugPrint
+import 'package:flutter/widgets.dart' show AppLifecycleListener;
+import 'package:sensors_plus/sensors_plus.dart';
+import 'package:ultralytics_yolo/ultralytics_yolo.dart';
+import 'package:wakelock_plus/wakelock_plus.dart';
+
+import 'package:landing_detector/config/constants.dart';
+import 'package:landing_detector/config/streaming_config.dart';
+import 'package:landing_detector/logging/log_config.dart';
+import 'package:landing_detector/logging/log_file.dart';
+import 'package:landing_detector/logging/log_summary.dart';
+import 'package:landing_detector/logic/frame_report.dart';
+import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/motion_monitor.dart';
+import 'package:landing_detector/logic/zone_state.dart';
+import 'package:landing_detector/settings/app_settings.dart';
+import 'package:landing_detector/ui/detection/grid_mapping.dart';
+
+/// Strumenti del disegno a mano della zona.
+enum BrushTool { trace, add, erase }
+
+class DetectionController extends ChangeNotifier {
+  final AppSettings settings;
+  final bool useSensors; // false nei test: lì non esiste il giroscopio nativo
+
+  /// Comandi verso la camera e la rete (codice nativo del plugin).
+  final YOLOViewController yolo = YOLOViewController();
+  final LandingLogic logic;
+
+  // --- IMU (giroscopio + accelerometro) ---
+  MotionMonitor _motion = MotionMonitor(); // sostituito con uno nuovo quando i sensori ripartono
+  StreamSubscription<GyroscopeEvent>? _gyroSub;
+  StreamSubscription<UserAccelerometerEvent>? _accelSub;
+  AppLifecycleListener? _lifecycle; // app visibile / in background
+
+  // --- Stato mostrato a schermo ---
+  FrameReport? report; // esito dell'ultimo frame
+  String perfText = '';
+  String? modelError;
+
+  // --- Riepilogo periodico e temperatura ---
+  LogSummary _summary = LogSummary();
+  final Stopwatch _uptime = Stopwatch()..start(); // tempo dall'avvio
+  final Stopwatch _summaryWindow = Stopwatch()..start();
+  Timer? _summaryTimer; // callback periodica, come un timer ROS; va cancellata
+  String thermalText = '';
+  Map<dynamic, dynamic>? thermalInfo; // ultima lettura grezza (per decidere se il telefono scotta)
+
+  // --- Allarme visivo ---
+  bool alarmFlash = false; // bordo rosso acceso (lampeggia per qualche istante dopo un allarme)
+  Timer? _alarmFlashTimer;
+
+  // --- Misura del ritmo reale di analisi ---
+  DateTime? _lastResultAt;
+  double measuredHz = 0; // media mobile esponenziale delle analisi al secondo
+
+  // --- Frequenza variabile ---
+  bool _activeMode = false; // modalità azione (analisi senza limite di frequenza)
+  bool _zoneMasksOn = true; // il plugin invia anche le maschere di forbidden_area (calibrazione)
+  DateTime _lastCarrierSeen = DateTime(2000);
+
+  // --- Audio ---
+  final AudioPlayer _player = AudioPlayer();
+  int autoAlarms = 0; // allarmi decisi dalla logica
+  int manualAlarms = 0; // pressioni del pulsante (per segnare i landing nei test)
+
+  // --- Overlay (icona a forma di occhio) ---
+  // Il nostro overlay (zona, portatore, piedi: cosa usa la logica) si vede sempre.
+  // true = in più box, confidenze e maschere grezzi disegnati dal plugin (cosa vede la rete).
+  // La differenza di velocità è trascurabile: ~1-2 ms per frame (speed_3).
+  bool showRaw = false;
+
+  // --- Disegno a mano della zona ---
+  BrushTool tool = BrushTool.trace;
+  int brushSize = 1; // indice in kBrushSizesPx (0 piccolo, 1 medio, 2 grande)
+  List<Offset> stroke = []; // bordo in corso (Traccia), coordinate di griglia
+  Offset? lastBrush; // ultimo punto del pennello (Aggiungi/Cancella), coordinate di griglia
+
+  bool _disposed = false; // dopo dispose() non si avvisa più nessuno (la schermata è chiusa)
+
+  /// [logic]: solo per i test, una logica già preparata (es. con la zona proposta).
+  DetectionController({required this.settings, this.useSensors = true, LandingLogic? logic})
+    : logic = logic ?? LandingLogic() {
+    debugPrint('*** INIZIO SESSIONE: ${settings.describe()} ***');
+    // Tiene lo schermo acceso: senza, Android lo spegne, l'app va in pausa e la camera si chiude.
+    WakelockPlus.enable();
+    // Il controller ricorda l'impostazione anche se la vista nativa non è ancora pronta.
+    yolo.setShowOverlays(showRaw);
+
+    _startSensors();
+    _startSummary();
+
+    // Ci avvisa quando l'app esce dallo schermo e quando ci torna. onHide/onShow = app davvero non
+    // visibile (Home, altra app, blocco schermo). La tendina delle notifiche o una finestra di
+    // permesso la rendono solo "inattiva": non contano. Va rilasciato in dispose().
+    _lifecycle = AppLifecycleListener(onHide: _onHide, onShow: _onShow);
+  }
+
+  /// Come setState: avvisa la schermata che qualcosa è cambiato, se è ancora aperta.
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Aggiorna lo stato e avvisa la schermata, come setState(() {...}) in un widget.
+  void _update(void Function() change) {
+    change();
+    _notify();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Ciclo di vita: background, sensori, riepilogo
+  // ------------------------------------------------------------------------------------------
+
+  /// App non più visibile: la camera la ferma già il plugin, qui si fermano sensori e riepilogo.
+  void _onHide() {
+    debugPrint('*** APP IN BACKGROUND: sensori fermi ***');
+    LogFile.flush();
+    _stopSensors();
+    _stopSummary();
+  }
+
+  /// App di nuovo visibile. In background Android può non consegnare i dati dei sensori, quindi non
+  /// si sa se il telefono è stato spostato: la zona si ricalibra SEMPRE (con conferma).
+  void _onShow() {
+    if (logic.zoneState == ZoneState.gaveUp) {
+      debugPrint('*** RITORNO DAL BACKGROUND: analisi ancora ferma ***');
+      return; // resta ferma finché l'utente non preme "Riprova"
+    }
+    debugPrint('*** RITORNO DAL BACKGROUND: ricalibrazione ***');
+    _startSensors();
+    _startSummary();
+    _update(() => logic.startCalibration());
+  }
+
+  void _startSummary() {
+    _summary = LogSummary(); // scarta i dati di prima della pausa
+    _summaryWindow.reset();
+    _summaryTimer ??= Timer.periodic(kSummaryPeriod, (_) => _printSummary());
+  }
+
+  void _stopSummary() {
+    _summaryTimer?.cancel();
+    _summaryTimer = null;
+  }
+
+  /// Una riga che riassume gli ultimi kSummaryPeriod. La temperatura si chiede al codice nativo:
+  /// "await" aspetta la risposta senza bloccare l'app (nel frattempo gira il resto).
+  Future<void> _printSummary() async {
+    final text = _summary.flush(window: _summaryWindow.elapsed, uptime: _uptime.elapsed);
+    _summaryWindow.reset();
+    final info = await yolo.getThermalInfo();
+    final thermal = describeThermal(info);
+    debugPrint('RIEPILOGO $text | zona ${logic.zoneState.name} | $thermal');
+    LogFile.flush();
+    if (!_disposed) {
+      _update(() {
+        thermalText = thermal;
+        thermalInfo = info;
+      });
+    }
+  }
+
+  /// Giroscopio e accelerometro a ~50 campioni/s. listen() registra la callback chiamata a ogni
+  /// campione (come un subscriber ROS); l'iscrizione va cancellata quando non serve più.
+  void _startSensors() {
+    _motion = MotionMonitor(); // riparte pulito: niente movimenti rimasti in sospeso da prima
+    if (useSensors && _gyroSub == null) {
+      _gyroSub = gyroscopeEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+        // e.timestamp = istante della misura (orologio di sistema), più preciso dell'arrivo
+        // in Dart, dove i campioni possono arrivare a gruppi.
+        (e) => _motion.addGyro(e.x, e.y, e.z, e.timestamp),
+        onError: (Object e) => debugPrint('Giroscopio non disponibile: $e'),
+      );
+      // Accelerometro "lineare": accelerazione del telefono senza la gravità (m/s²).
+      _accelSub = userAccelerometerEventStream(samplingPeriod: SensorInterval.gameInterval).listen(
+        (e) => _motion.addAccel(e.x, e.y, e.z, e.timestamp),
+        onError: (Object e) => debugPrint('Accelerometro non disponibile: $e'),
+      );
+    }
+  }
+
+  void _stopSensors() {
+    _gyroSub?.cancel();
+    _accelSub?.cancel();
+    _gyroSub = null;
+    _accelSub = null;
+  }
+
+  /// Zona mai trovata: si spegne tutto ciò che consuma (camera + rete, sensori, schermo acceso).
+  /// pause() del plugin "stacca" la camera ma tiene il modello caricato: niente più frame.
+  void _stopAnalysis() {
+    debugPrint('*** ANALISI FERMATA: zona non trovata, camera spenta ***');
+    yolo.pause();
+    _stopSensors();
+    _stopSummary();
+    WakelockPlus.disable(); // lo schermo può spegnersi da solo
+  }
+
+  /// Riaccende camera, sensori, riepilogo e schermo dopo "analisi ferma".
+  void _wakeUp() {
+    WakelockPlus.enable();
+    _startSensors();
+    _startSummary();
+    yolo.resume();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Comandi dell'utente
+  // ------------------------------------------------------------------------------------------
+
+  /// Pulsante "Riprova": riaccende tutto e riparte con una calibrazione nuova.
+  void resumeAnalysis() {
+    debugPrint('*** RIPRESA ANALISI (utente) ***');
+    _wakeUp();
+    _update(() => logic.startCalibration());
+  }
+
+  /// Pulsante "Ricalibra zona": da premere quando il telefono è stato spostato
+  /// (o, nei test con le foto, quando si cambia foto).
+  void recalibrate() {
+    if (logic.zoneState == ZoneState.gaveUp) return resumeAnalysis(); // analisi ferma: riaccendi
+    debugPrint('*** RICALIBRAZIONE ZONA (utente) ***');
+    _update(() => logic.startCalibration());
+  }
+
+  /// Pulsante "Conferma zona": la zona proposta diventa il riferimento fisso.
+  void confirmZone() {
+    _update(() => logic.confirmZone());
+    debugPrint('*** ZONA CONFERMATA (utente): ${logic.zoneText} ***');
+  }
+
+  /// Occhio: mostra/nasconde i rilevamenti grezzi disegnati dal plugin.
+  void toggleRaw() {
+    _update(() => showRaw = !showRaw);
+    debugPrint('*** OCCHIO ${showRaw ? 'ACCESO' : 'SPENTO'} ***'); // per confrontare i tempi nel log
+    yolo.setShowOverlays(showRaw);
+  }
+
+  /// ⚙ → "Log completo": in Test si può passare al log completo (es. si è visto un bug) e tornare
+  /// al ridotto; nel file resta la riga del cambio.
+  void setFullLog(bool full) {
+    if (LogConfig.full == full) return;
+    LogConfig.full = full;
+    debugPrint('*** LOG → ${full ? 'completo' : 'ridotto'} ***');
+    // I tempi del plugin ("LandingTiming") seguono il livello del log.
+    yolo.setStreamingConfig(streamingConfigFor(active: _activeMode, calibrating: _zoneMasksOn));
+  }
+
+  /// Pulsante: segna nel log che QUI c'è un landing (per confrontarlo con l'allarme automatico).
+  void markLanding() {
+    debugPrint('*** ALLARME MANUALE (landing segnato dall\'utente) ***');
+    _update(() => manualAlarms++);
+    _playAlarm();
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Disegno a mano della zona
+  // ------------------------------------------------------------------------------------------
+
+  /// Pulsanti "Disegna" / "Correggi" / "Disegna a mano": entra nel disegno a mano.
+  /// [portrait] = schermo in verticale (serve a scegliere la griglia di riserva).
+  void startDrawing({required bool portrait}) {
+    if (logic.zoneState == ZoneState.gaveUp) _wakeUp(); // per disegnare serve vedere il campo
+    // Griglia se non se ne conosce ancora una: frame 4:3, una cella ogni 4 pixel del frame
+    // (160x120 in orizzontale, 120x160 in verticale con imgsz 640).
+    final long = kAnalysisResolution.width ~/ 4, short = kAnalysisResolution.height ~/ 4;
+    _update(() {
+      logic.startEditing(fallbackW: portrait ? short : long, fallbackH: portrait ? long : short);
+      tool = logic.displayZoneCells == 0 ? BrushTool.trace : BrushTool.add;
+      stroke = [];
+    });
+    debugPrint('*** DISEGNO ZONA: inizio (${logic.displayZoneCells} celle di partenza) ***');
+  }
+
+  /// Conferma del disegno. false se la zona è vuota (la schermata mostra un messaggio).
+  bool confirmDrawing() {
+    if (!logic.confirmEditing()) return false;
+    debugPrint('*** ZONA DISEGNATA A MANO CONFERMATA: ${logic.zoneText} ***');
+    _notify();
+    return true;
+  }
+
+  void cancelDrawing() {
+    _update(() => logic.cancelEditing());
+    debugPrint('*** DISEGNO ZONA ANNULLATO: ${logic.zoneText} ***');
+  }
+
+  void selectTool(BrushTool t) => _update(() => tool = t);
+
+  /// Dimensione del pennello: a ogni tocco piccolo → medio → grande → piccolo.
+  void nextBrushSize() => _update(() => brushSize = (brushSize + 1) % kBrushSizesPx.length);
+
+  // Gesti del dito sull'immagine durante il disegno. [map] converte lo schermo in griglia.
+  void drawStart(Offset screen, GridMapping map) {
+    final g = map.toGrid(screen);
+    _update(() {
+      if (tool == BrushTool.trace) {
+        stroke = [g];
+      } else {
+        lastBrush = g;
+        logic.brush(g, g, kBrushSizesPx[brushSize] / map.scale, add: tool == BrushTool.add);
+      }
+    });
+  }
+
+  void drawUpdate(Offset screen, GridMapping map) {
+    final g = map.toGrid(screen);
+    _update(() {
+      if (tool == BrushTool.trace) {
+        // Un punto ogni ~mezza cella basta e tiene il bordo leggero.
+        if (stroke.isEmpty || (stroke.last - g).distance >= 0.5) stroke = [...stroke, g];
+      } else {
+        logic.brush(lastBrush ?? g, g, kBrushSizesPx[brushSize] / map.scale, add: tool == BrushTool.add);
+        lastBrush = g;
+      }
+    });
+  }
+
+  /// Fine del gesto. false se il bordo tracciato non racchiude nessuna cella (la schermata
+  /// mostra un messaggio).
+  bool drawEnd() {
+    var ok = true;
+    if (tool == BrushTool.trace && stroke.isNotEmpty) {
+      ok = logic.traceOutline(stroke);
+    }
+    _update(() {
+      stroke = [];
+      lastBrush = null;
+    });
+    return ok;
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Callback del plugin
+  // ------------------------------------------------------------------------------------------
+
+  /// Chiamata da YOLOView ogni volta che la rete ha analizzato un frame.
+  void onResult(List<YOLOResult> results) {
+    _measureRate();
+
+    final now = DateTime.now();
+    final still = _motion.isStill(now);
+    final peaks = _motion.takePeaks();
+    final gyroAngle = _motion.windowAngleDeg;
+    final movement = _motion.takeFinishedMovement(now);
+    final moved = movement?.cameraMoved ?? false; // "?." e "??": se movement è null → false
+    if (movement != null) {
+      // Durante la calibrazione non c'è una zona da buttare: il movimento l'ha già fatta ripartire.
+      final effect = logic.zoneState == ZoneState.calibrating
+          ? '(calibrazione in corso)'
+          : logic.zoneState == ZoneState.editing
+          ? '(disegno in corso: si disegna su ciò che si vede ora)'
+          : moved
+          ? '→ ricalibrazione'
+          : '(vibrazione, zona invariata)';
+      debugPrint(
+        '*** FINE MOVIMENTO: ruotata di ${movement.angleDeg.toStringAsFixed(1)}°, '
+        'picco ${movement.peakGyro.toStringAsFixed(2)} rad/s, '
+        '${movement.peakAccel.toStringAsFixed(1)} m/s² $effect ***',
+      );
+    }
+    final stateBefore = logic.zoneState;
+    final failedBefore = logic.failedAttempts;
+    final r = logic.process(results, now: now, still: still, moved: moved);
+    if (logic.zoneState != stateBefore || logic.failedAttempts > failedBefore) {
+      debugPrint('*** ${logic.zoneText} ***');
+    }
+    if (logic.zoneState == ZoneState.gaveUp && stateBefore != ZoneState.gaveUp) _stopAnalysis();
+
+    _summary.addFrame(r, gyro: peaks.gyro, accel: peaks.accel);
+    if (LogConfig.full) {
+      _logFrame(results, r, peaks.gyro, gyroAngle, peaks.accel);
+    } else if (r.alarm) {
+      debugPrint('*** ALLARME AUTOMATICO: ${r.describe()}');
+    }
+
+    if (r.alarm) {
+      autoAlarms++;
+      _playAlarm();
+      _flashAlarm();
+    }
+
+    // In calibrazione si analizza al massimo ritmo: più frame = mediana più affidabile.
+    _updateFrequency(r.carrier != null || logic.zoneState == ZoneState.calibrating);
+
+    if (_disposed) return;
+    _update(() => report = r);
+  }
+
+  /// Log completo di un frame (solo con LogConfig.full).
+  void _logFrame(List<YOLOResult> results, FrameReport report, double gyro, double angle, double accel) {
+    debugPrint(
+      'frame [${measuredHz.toStringAsFixed(1)}/s, gyro ${gyro.toStringAsFixed(2)} rad/s '
+      '${angle.toStringAsFixed(1)}°/1s, acc ${accel.toStringAsFixed(1)} m/s²]: '
+      '${results.isEmpty ? '(niente)' : results.map(_describe).join(' | ')}',
+    );
+    debugPrint('logica: ${report.describe()}');
+  }
+
+  /// Ritmo reale di analisi: 1 / (tempo dall'ultimo risultato), filtrato con una media mobile.
+  void _measureRate() {
+    final now = DateTime.now();
+    final last = _lastResultAt;
+    _lastResultAt = now;
+    if (last == null) return;
+    final dtMs = now.difference(last).inMilliseconds;
+    if (dtMs <= 0) return;
+    measuredHz = 0.8 * measuredHz + 0.2 * (1000 / dtMs);
+  }
+
+  /// Frequenza alta se c'è un portatore (o c'era fino a kActiveHold fa), bassa altrimenti.
+  void _updateFrequency(bool carrierVisible) {
+    final now = DateTime.now();
+    if (carrierVisible) _lastCarrierSeen = now;
+    // Durante il disegno l'analisi non serve: ritmo di riposo (l'anteprima resta fluida).
+    final wantActive = logic.zoneState != ZoneState.editing && now.difference(_lastCarrierSeen) < kActiveHold;
+    final wantZoneMasks = logic.zoneState == ZoneState.calibrating;
+    if (wantActive != _activeMode || wantZoneMasks != _zoneMasksOn) {
+      if (LogConfig.full && wantActive != _activeMode) {
+        debugPrint('Frequenza di analisi → ${wantActive ? 'massima (azione)' : '$kIdleHz Hz (riposo)'}');
+      }
+      if (LogConfig.full && wantZoneMasks != _zoneMasksOn) {
+        debugPrint('Maschere di forbidden_area → ${wantZoneMasks ? 'sì (calibrazione)' : 'no'}');
+      }
+      _activeMode = wantActive;
+      _zoneMasksOn = wantZoneMasks;
+      yolo.setStreamingConfig(streamingConfigFor(active: wantActive, calibrating: wantZoneMasks));
+    }
+  }
+
+  /// Descrizione testuale di un singolo rilevamento.
+  String _describe(YOLOResult r) {
+    final conf = r.confidence.toStringAsFixed(2);
+    final mask = r.mask;
+    if (mask == null || mask.isEmpty) return '${r.className} $conf (senza maschera)';
+    // fold è come std::accumulate: somma, riga per riga, le celle > 0.
+    final pixels = mask.fold<int>(0, (sum, row) => sum + row.where((v) => v > 0).length);
+    return '${r.className} $conf ($pixels px)';
+  }
+
+  void onPerformance(YOLOPerformanceMetrics m) {
+    _summary.addTiming(m.inferenceMs, m.processingTimeMs);
+    if (LogConfig.full) {
+      debugPrint(
+        'tempi: rete ${m.inferenceMs.toStringAsFixed(0)} ms, '
+        'totale ${m.processingTimeMs.toStringAsFixed(0)} ms',
+      );
+    }
+    if (_disposed) return;
+    _update(() {
+      perfText =
+          'rete ${m.inferenceMs.toStringAsFixed(0)} ms, '
+          'totale ${m.processingTimeMs.toStringAsFixed(0)} ms';
+    });
+  }
+
+  void onModelError(Object error, String modelPath, YOLOTask? task) {
+    debugPrint('Errore modello: $error');
+    if (_disposed) return;
+    _update(() => modelError = 'Modello non caricato ($modelPath):\n$error');
+  }
+
+  // ------------------------------------------------------------------------------------------
+  // Allarme
+  // ------------------------------------------------------------------------------------------
+
+  /// Bordo rosso lampeggiante per ~1.5 s dopo un allarme (6 cambi ogni 250 ms).
+  void _flashAlarm() {
+    _alarmFlashTimer?.cancel();
+    var ticks = 0;
+    _update(() => alarmFlash = true);
+    _alarmFlashTimer = Timer.periodic(const Duration(milliseconds: 250), (t) {
+      ticks++;
+      if (_disposed) return t.cancel();
+      _update(() => alarmFlash = ticks < 6 && !alarmFlash);
+      if (ticks >= 6) t.cancel();
+    });
+  }
+
+  /// Il telefono si sta scaldando troppo: stato termico Android "moderato" o peggio, oppure
+  /// margine vicino alla soglia della limitazione pesante.
+  bool get phoneHot {
+    final status = thermalInfo?['thermalStatus'];
+    final headroom = thermalInfo?['thermalHeadroom'];
+    return (status is int && status >= 2) || (headroom is num && headroom >= 0.9);
+  }
+
+  Future<void> _playAlarm() async {
+    await _player.stop();
+    await _player.play(AssetSource('sounds/alarm.wav'));
+    _notify(); // aggiorna i contatori a schermo
+  }
+
+  /// Rilascia timer, sensori, ascoltatore del ciclo di vita, schermo acceso e audio.
+  /// Come un distruttore C++, ma va chiamato a mano (lo fa la schermata quando si chiude).
+  @override
+  void dispose() {
+    _disposed = true;
+    _alarmFlashTimer?.cancel();
+    _lifecycle?.dispose();
+    _stopSummary();
+    _stopSensors();
+    WakelockPlus.disable();
+    _player.dispose();
+    super.dispose();
+  }
+}

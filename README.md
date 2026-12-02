@@ -62,6 +62,24 @@ the app's lines:
 flutter run --profile 2>&1 | grep --line-buffered -E '^(I/flutter|I/LandingTiming)|^[^A-Z]|^[A-Z][^/]|FAILURE|rror:|Exception' | tee data_logs/test.txt
 ```
 
+## Code layout
+
+```
+lib/
+  main.dart                 entry point and root widget (LandingApp)
+  config/                   tunable constants (constants.dart), plugin streaming config
+  settings/                 start-screen choices (AppSettings), saved on the phone
+  logic/                    pure Dart, unit tested: LandingLogic, FrameReport, ZoneState,
+                            ZoneCalibrator, MotionMonitor, zone drawing on the mask grid
+  logging/                  log level, session log file, periodic summary, thermal text
+  ui/start/                 start screen
+  ui/detection/             live screen: page (layout), controller (state: sensors, timers,
+                            calibration, log, alarm, drawing), status pill, command bar,
+                            settings sheet, overlay painter, grid <-> screen mapping
+  ui/common/                theme and shared round buttons
+test/                       same folders as lib/, plus test/helpers/ (fake detections, widget helpers)
+```
+
 ## Replay of recorded videos on the PC
 
 Two steps, from the "tchoukball landing project" folder with the Ultralytics venv active:
@@ -95,7 +113,7 @@ yolo export model=best.pt format=litert nms=None imgsz=640   # ultralytics>=8.4.
 Copy the resulting `.tflite` file into `assets/models/` following the naming convention
 `landing_<arch><imgsz>_v<version>.tflite` (for example `landing_n640_v2.tflite` for a
 YOLO26n-seg model exported at 640), then set `kModelName` (file name without extension) and
-`kModelSize` (the export `imgsz`) in `lib/main.dart`.
+`kModelSize` (the export `imgsz`) in `lib/config/constants.dart`.
 
 For landscape and portrait sessions the app uses rectangular exports of the same weights
 (`imgsz=480,640` → `landing_n640x480_<v>.tflite`, `imgsz=640,480` → `landing_n480x640_<v>.tflite`):

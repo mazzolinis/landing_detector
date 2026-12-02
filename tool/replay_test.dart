@@ -27,7 +27,10 @@ import 'dart:typed_data';
 import 'dart:ui' show Rect;
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:landing_detector/main.dart';
+import 'package:landing_detector/config/constants.dart';
+import 'package:landing_detector/logging/log_summary.dart';
+import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/zone_state.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 const String kReplayPath = String.fromEnvironment('REPLAY');

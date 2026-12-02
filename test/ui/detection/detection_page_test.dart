@@ -1,87 +1,18 @@
-// Test dell'interfaccia (senza telefono: niente camera, sensori e audio nativi).
+// Test della schermata dal vivo (senza telefono: niente camera, sensori e audio nativi).
 
 import 'package:material_ui/material_ui.dart' show MaterialApp;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
-import 'package:landing_detector/main.dart';
+import 'package:landing_detector/config/constants.dart';
+import 'package:landing_detector/logging/log_config.dart';
+import 'package:landing_detector/logic/zone_state.dart';
+import 'package:landing_detector/ui/detection/detection_page.dart';
 
-/// Schermo da telefono: 2400x1080 pixel fisici, in verticale o in orizzontale.
-void phoneScreen(WidgetTester tester, {required bool landscape}) {
-  tester.view.physicalSize = landscape ? const Size(2400, 1080) : const Size(1080, 2400);
-  tester.view.devicePixelRatio = 2.6;
-  addTearDown(tester.view.reset);
-}
-
-/// Avvia l'app e preme "AVVIA" (con le impostazioni salvate in [prefs]).
-Future<void> openLive(WidgetTester tester, {Map<String, Object> prefs = const {}}) async {
-  SharedPreferences.setMockInitialValues(prefs); // archivio delle impostazioni finto e vuoto
-  await tester.pumpWidget(const LandingApp(useSensors: false));
-  await tester.pumpAndSettle(); // aspetta la lettura delle impostazioni
-  await tester.tap(find.text('AVVIA'));
-  await settle(tester);
-}
-
-/// Fa avanzare il tempo di 1 s (animazioni di pagine e pannelli). Nella schermata della camera
-/// non si può usare pumpAndSettle: il riepilogo ogni 10 s aggiorna sempre lo schermo, quindi
-/// "aspettare che tutto si fermi" non finirebbe mai.
-Future<void> settle(WidgetTester tester) async {
-  await tester.pump();
-  await tester.pump(const Duration(seconds: 1));
-}
-
-/// Logica portata nello stato voluto senza camera: zona proposta (3 s di frame con la zona)
-/// oppure analisi ferma (nessuna zona per molto tempo). Griglia 120x160 (verticale).
-LandingLogic logicIn(ZoneState target) {
-  final logic = LandingLogic();
-  final zone = YOLOResult(
-    classIndex: 0,
-    className: 'forbidden_area',
-    confidence: 0.9,
-    boundingBox: Rect.zero,
-    normalizedBox: Rect.zero,
-    mask: [for (var y = 0; y < 160; y++) List<double>.filled(120, y > 100 ? 1 : 0)],
-  );
-  final t0 = DateTime(2026, 1, 1, 12);
-  for (var i = 0; logic.zoneState != target && i < 1000; i++) {
-    logic.process(target == ZoneState.proposal ? [zone] : [], now: t0.add(Duration(milliseconds: 125 * i)));
-  }
-  expect(logic.zoneState, target);
-  return logic;
-}
+import '../../helpers/widget_helpers.dart';
 
 void main() {
-  for (final landscape in [false, true]) {
-    for (final mode in ['test', 'match']) {
-      testWidgets('Schermata iniziale ${landscape ? 'orizzontale' : 'verticale'}, modalità $mode', (tester) async {
-        phoneScreen(tester, landscape: landscape);
-        SharedPreferences.setMockInitialValues({'mode': mode});
-        await tester.pumpWidget(const LandingApp(useSensors: false));
-        await tester.pumpAndSettle();
-        // Se qualcosa non ci stesse, Flutter segnalerebbe un "overflow" e il test fallirebbe.
-        expect(find.text('AVVIA'), findsOneWidget);
-        expect(find.text('Orientamento'), findsOneWidget);
-        expect(find.text('Log'), mode == 'test' ? findsOneWidget : findsNothing); // log solo in Test
-      });
-    }
-  }
-
-  testWidgets('Le scelte vengono salvate e ritrovate al prossimo avvio', (tester) async {
-    SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const LandingApp(useSensors: false));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Partita'));
-    await tester.tap(find.text('Verticale'));
-    await tester.pump();
-    await tester.tap(find.text('AVVIA'));
-    await settle(tester);
-    final saved = await AppSettings.load();
-    expect(saved.mode, AppMode.match);
-    expect(saved.orientation, OrientationChoice.portrait);
-  });
-
   for (final landscape in [false, true]) {
     testWidgets('Camera ${landscape ? 'orizzontale' : 'verticale'}: comandi di Test; Indietro torna all\'inizio',
         (tester) async {
