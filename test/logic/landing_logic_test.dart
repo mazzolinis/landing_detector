@@ -359,4 +359,31 @@ void main() {
     logic.process([rotated]);
     expect(logic.zoneState, ZoneState.calibrating);
   });
+
+  test('disegno annullato dopo che la camera è stata spostata → ricalibrazione, non la zona vecchia', () {
+    final logic = activeLogic();
+    logic.startEditing(fallbackW: w, fallbackH: h);
+    logic.process([groundInZone], moved: true); // treppiede urtato durante il disegno
+    logic.cancelEditing();
+    expect(logic.zoneState, ZoneState.calibrating);
+  });
+
+  test('disegno annullato senza movimenti → si torna alla zona di prima', () {
+    final logic = activeLogic();
+    logic.startEditing(fallbackW: w, fallbackH: h);
+    logic.process([groundInZone]);
+    logic.cancelEditing();
+    expect(logic.zoneState, ZoneState.active);
+  });
+
+  test('calibrazione: i frame senza maschere prima della zona contano per la regola del 50%', () {
+    // 2.5 s senza nessuna maschera (camera buia), poi la zona negli ultimi 5 frame: prima
+    // veniva proposta (i frame senza maschere sparivano dal conteggio: "vista in 5/5"); ora
+    // è vista in 5/25 frame → nuovo tentativo.
+    final logic = LandingLogic();
+    final reports = calibrate(logic, (i) => i < 20 ? <YOLOResult>[] : [zone]);
+    expect(reports.any((r) => r.zoneState == ZoneState.proposal), isFalse);
+    expect(logic.failedAttempts, 1);
+  });
 }
+

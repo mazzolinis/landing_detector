@@ -23,15 +23,23 @@ class StartPage extends StatefulWidget {
 
 class _StartPageState extends State<StartPage> {
   AppSettings? _settings; // null finché non sono state lette dal telefono
+  bool _starting = false; // "Avvia" già premuto: un secondo tocco non apre una seconda camera
 
   @override
   void initState() {
     super.initState();
     SystemChrome.setPreferredOrientations([]); // la schermata iniziale gira liberamente
     // "then": quando la lettura (asincrona) finisce, si aggiorna la schermata.
-    AppSettings.load().then((s) {
-      if (mounted) setState(() => _settings = s);
-    });
+    // Se la lettura fallisce (archivio rovinato) si parte dalle scelte predefinite invece di
+    // restare per sempre sulla rotellina di caricamento.
+    AppSettings.load()
+        .catchError((Object e) {
+          debugPrint('Impostazioni non lette, uso quelle predefinite: $e');
+          return const AppSettings();
+        })
+        .then((s) {
+          if (mounted) setState(() => _settings = s);
+        });
   }
 
   /// Applica una modifica alle impostazioni ATTUALI (non a una copia vecchia: due tocchi
@@ -42,8 +50,21 @@ class _StartPageState extends State<StartPage> {
   /// Navigator è una pila di schermate: push ne mette una sopra, il "indietro" la toglie.
   /// "await" su push aspetta che la schermata della camera venga chiusa.
   Future<void> _start() async {
-    final s = _settings!;
-    await s.save();
+    if (_starting) return;
+    _starting = true;
+    try {
+      await _runSession(_settings!);
+    } finally {
+      _starting = false; // "finally" gira anche se c'è un'eccezione, come un distruttore RAII
+    }
+  }
+
+  Future<void> _runSession(AppSettings s) async {
+    try {
+      await s.save();
+    } catch (e) {
+      debugPrint('Impostazioni non salvate: $e'); // non grave: la sessione parte lo stesso
+    }
     LogConfig.full = s.isTest && s.fullLog;
     if (s.isTest) await LogFile.open(s);
     // Senza "await": l'orientamento si applica da solo, non serve aspettare la risposta di Android.

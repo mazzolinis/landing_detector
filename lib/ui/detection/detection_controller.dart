@@ -18,7 +18,6 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/config/streaming_config.dart';
 import 'package:landing_detector/logging/log_config.dart';
-import 'package:landing_detector/logging/log_file.dart';
 import 'package:landing_detector/logging/log_summary.dart';
 import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
@@ -125,7 +124,6 @@ class DetectionController extends ChangeNotifier {
   /// App non più visibile: la camera la ferma già il plugin, qui si fermano sensori e riepilogo.
   void _onHide() {
     debugPrint('*** APP IN BACKGROUND: sensori fermi ***');
-    LogFile.flush();
     _stopSensors();
     _stopSummary();
   }
@@ -141,6 +139,7 @@ class DetectionController extends ChangeNotifier {
     _startSensors();
     _startSummary();
     _update(() => logic.startCalibration());
+    _syncStreamingConfig();
   }
 
   void _startSummary() {
@@ -162,7 +161,6 @@ class DetectionController extends ChangeNotifier {
     final info = await yolo.getThermalInfo();
     final thermal = describeThermal(info);
     debugPrint('RIEPILOGO $text | zona ${logic.zoneState.name} | $thermal');
-    LogFile.flush();
     if (!_disposed) {
       _update(() {
         thermalText = thermal;
@@ -224,6 +222,7 @@ class DetectionController extends ChangeNotifier {
     debugPrint('*** RIPRESA ANALISI (utente) ***');
     _wakeUp();
     _update(() => logic.startCalibration());
+    _syncStreamingConfig();
   }
 
   /// Pulsante "Ricalibra zona": da premere quando il telefono è stato spostato
@@ -232,6 +231,7 @@ class DetectionController extends ChangeNotifier {
     if (logic.zoneState == ZoneState.gaveUp) return resumeAnalysis(); // analisi ferma: riaccendi
     debugPrint('*** RICALIBRAZIONE ZONA (utente) ***');
     _update(() => logic.startCalibration());
+    _syncStreamingConfig();
   }
 
   /// Pulsante "Conferma zona": la zona proposta diventa il riferimento fisso.
@@ -259,9 +259,9 @@ class DetectionController extends ChangeNotifier {
 
   /// Pulsante: segna nel log che QUI c'è un landing (per confrontarlo con l'allarme automatico).
   void markLanding() {
-    debugPrint('*** ALLARME MANUALE (landing segnato dall\'utente) ***');
     _update(() => manualAlarms++);
-    _playAlarm();
+    unawaited(_playAlarm());
+    debugPrint('*** ALLARME MANUALE (landing segnato dall\'utente) ***');
   }
 
   // ------------------------------------------------------------------------------------------
@@ -293,6 +293,7 @@ class DetectionController extends ChangeNotifier {
 
   void cancelDrawing() {
     _update(() => logic.cancelEditing());
+    _syncStreamingConfig();
     debugPrint('*** DISEGNO ZONA ANNULLATO: ${logic.zoneText} ***');
   }
 
@@ -347,6 +348,7 @@ class DetectionController extends ChangeNotifier {
 
   /// Chiamata da YOLOView ogni volta che la rete ha analizzato un frame.
   void onResult(List<YOLOResult> results) {
+    if (_disposed) return; // schermata già chiusa: niente allarmi né comandi alla camera
     _measureRate();
 
     final now = DateTime.now();
@@ -373,6 +375,13 @@ class DetectionController extends ChangeNotifier {
     final stateBefore = logic.zoneState;
     final failedBefore = logic.failedAttempts;
     final r = logic.process(results, now: now, still: still, moved: moved);
+    // L'allarme PRIMA di log e riepilogo: un errore lì non deve far perdere il suono (process()
+    // ha già tolto l'armamento, quindi un allarme perso non tornerebbe fino al riarmo).
+    if (r.alarm) {
+      autoAlarms++;
+      unawaited(_playAlarm());
+      _flashAlarm();
+    }
     if (logic.zoneState != stateBefore || logic.failedAttempts > failedBefore) {
       debugPrint('*** ${logic.zoneText} ***');
     }
@@ -385,16 +394,9 @@ class DetectionController extends ChangeNotifier {
       debugPrint('*** ALLARME AUTOMATICO: ${r.describe()}');
     }
 
-    if (r.alarm) {
-      autoAlarms++;
-      _playAlarm();
-      _flashAlarm();
-    }
-
     // In calibrazione si analizza al massimo ritmo: più frame = mediana più affidabile.
     _updateFrequency(r.carrier != null || logic.zoneState == ZoneState.calibrating);
 
-    if (_disposed) return;
     _update(() => report = r);
   }
 
@@ -438,6 +440,12 @@ class DetectionController extends ChangeNotifier {
       yolo.setStreamingConfig(streamingConfigFor(active: wantActive, calibrating: wantZoneMasks));
     }
   }
+
+  /// Dopo un cambio di stato deciso dall'utente (Ricalibra, Riprova, Annulla disegno, ritorno
+  /// dal background) avvisa subito il plugin, senza aspettare il prossimo frame: altrimenti il
+  /// primo frame della calibrazione arriverebbe ancora senza le maschere della zona (e magari a
+  /// 2 analisi/s).
+  void _syncStreamingConfig() => _updateFrequency(logic.zoneState == ZoneState.calibrating);
 
   /// Descrizione testuale di un singolo rilevamento.
   String _describe(YOLOResult r) {
@@ -496,9 +504,16 @@ class DetectionController extends ChangeNotifier {
     return (status is int && status >= 2) || (headroom is num && headroom >= 0.9);
   }
 
+  /// Suona l'allarme. È "async" e nessuno aspetta la fine (unawaited): un errore qui non
+  /// arriverebbe a nessuno, quindi si cattura e si scrive nel log.
   Future<void> _playAlarm() async {
-    await _player.stop();
-    await _player.play(AssetSource('sounds/alarm.wav'));
+    try {
+      await _player.stop();
+      if (_disposed) return; // schermata chiusa durante l'attesa: il player non esiste più
+      await _player.play(AssetSource('sounds/alarm.wav'));
+    } catch (e) {
+      debugPrint('*** ERRORE AUDIO: allarme non suonato: $e ***');
+    }
     _notify(); // aggiorna i contatori a schermo
   }
 

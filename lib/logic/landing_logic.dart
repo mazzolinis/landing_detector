@@ -34,6 +34,7 @@ class LandingLogic {
   Uint8List? _proposal;
   Uint8List? _edit; // zona in corso di disegno (stato editing)
   ZoneState _stateBeforeEdit = ZoneState.calibrating; // dove tornare se il disegno è annullato
+  bool _movedWhileEditing = false; // camera spostata durante il disegno: la zona di prima non vale più
   int _gridW = 0;
   int _gridH = 0;
 
@@ -114,6 +115,7 @@ class LandingLogic {
   void startCalibration() {
     _state = ZoneState.calibrating;
     _calibStart = null;
+    _waitingStill = false; // il messaggio "tieni fermo" torna solo se il prossimo frame è in movimento
     _zone = null;
     _proposal = null;
     _edit = null;
@@ -163,6 +165,7 @@ class LandingLogic {
       }
     }
     _edit = start;
+    _movedWhileEditing = false;
     _stateBeforeEdit = _state;
     _state = ZoneState.editing;
   }
@@ -192,10 +195,13 @@ class LandingLogic {
   }
 
   /// Annulla il disegno: si torna alla zona attiva o proposta di prima, altrimenti si calibra.
+  /// Se durante il disegno la camera è stata spostata, la zona di prima non vale più: si calibra.
   void cancelEditing() {
     if (_state != ZoneState.editing) return;
     _edit = null;
-    if (_stateBeforeEdit == ZoneState.active && _zone != null) {
+    if (_movedWhileEditing) {
+      startCalibration();
+    } else if (_stateBeforeEdit == ZoneState.active && _zone != null) {
       _state = ZoneState.active;
     } else if (_stateBeforeEdit == ZoneState.proposal && _proposal != null) {
       _state = ZoneState.proposal;
@@ -238,6 +244,8 @@ class LandingLogic {
     }
     // Durante il disegno i movimenti non contano (la zona si disegna su ciò che si vede ora),
     // ma un cambio di griglia sì: la zona disegnata non avrebbe più senso → si ricalibra.
+    // Un movimento si ricorda: se poi il disegno viene annullato, non si torna alla zona di prima.
+    if (_state == ZoneState.editing && moved) _movedWhileEditing = true;
     if (_state == ZoneState.editing && gridChanged) {
       startCalibration();
     }
@@ -246,11 +254,19 @@ class LandingLogic {
       if (grid != null && (grid.$1 != _gridW || grid.$2 != _gridH)) {
         // Primo frame con maschere, oppure rotazione durante la calibrazione (c'era già una
         // griglia): si riparte su questa griglia; con la rotazione riparte anche il cronometro.
+        // Al primo frame con maschere i frame già analizzati senza maschere restano nel conteggio
+        // (il cronometro è partito da loro): altrimenti una zona vista solo negli ultimi frame del
+        // tentativo passerebbe la regola "vista in almeno metà dei frame".
         final rotated = _gridW != 0;
+        final framesBefore = _calib.framesSeen;
         _gridW = grid.$1;
         _gridH = grid.$2;
         _calib.reset(_gridW, _gridH);
-        if (rotated) _calibStart = now;
+        if (rotated) {
+          _calibStart = now;
+        } else {
+          _calib.framesSeen = framesBefore;
+        }
       }
       _calibSequenceStart ??= now;
       if (!still) {

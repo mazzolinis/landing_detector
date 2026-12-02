@@ -37,4 +37,11 @@ void main() {
     expect(saved.mode, AppMode.match);
     expect(saved.orientation, OrientationChoice.portrait);
   });
+
+  testWidgets('Impostazioni rovinate: si parte da quelle predefinite', (tester) async {
+    SharedPreferences.setMockInitialValues({'fullLog': 'non un bool'}); // tipo sbagliato
+    await tester.pumpWidget(const LandingApp(useSensors: false));
+    await tester.pumpAndSettle();
+    expect(find.text('AVVIA'), findsOneWidget);
+  });
 }
