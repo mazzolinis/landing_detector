@@ -9,7 +9,14 @@ import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logging/log_config.dart';
 import 'package:landing_detector/logging/log_file.dart';
 import 'package:landing_detector/settings/app_settings.dart';
+import 'package:landing_detector/ui/common/app_theme.dart';
 import 'package:landing_detector/ui/detection/detection_page.dart';
+import 'package:landing_detector/ui/start/app_logo.dart';
+import 'package:landing_detector/ui/start/mode_card.dart';
+import 'package:landing_detector/ui/start/option_row.dart';
+
+/// Chiave del pulsante Avvia, per trovarlo nei test (il testo cambia con la modalità).
+const kStartButtonKey = Key('start-button');
 
 /// Si apre a ogni avvio con le ultime scelte già impostate: un tocco su "Avvia" e si parte.
 class StartPage extends StatefulWidget {
@@ -86,96 +93,72 @@ class _StartPageState extends State<StartPage> {
   Widget build(BuildContext context) {
     final s = _settings;
     if (s == null) return const Scaffold(body: Center(child: CircularProgressIndicator()));
-    final theme = Theme.of(context);
+    final accent = modeColor(s.mode); // il colore della modalità scelta guida tutta la schermata
 
-    final title = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Text('Tchoukball Landing', style: theme.textTheme.headlineMedium),
-        Text('modello ${modelNameFor(s.orientation)}', style: theme.textTheme.bodySmall),
-      ],
+    final header = _Header(accent: accent);
+    final modes = _ModeChoice(
+      mode: s.mode,
+      onChanged: (m) => _change((cur) => cur.copyWith(mode: m)),
     );
-    final startButton = FilledButton.icon(
-      onPressed: _start,
-      icon: const Icon(Icons.play_arrow, size: 32),
-      label: const Text('AVVIA', style: TextStyle(fontSize: 22)),
-      style: FilledButton.styleFrom(minimumSize: const Size(220, 64)),
+    final options = _OptionsCard(settings: s, accent: accent, change: _change);
+    final startButton = _StartButton(isTest: s.isTest, accent: accent, onPressed: _start);
+    final footer = Text(
+      'Modello ${modelNameFor(s.orientation)}',
+      style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.outline),
     );
 
-    // Le opzioni: una riga per scelta (vedi _OptionRow in fondo al file).
-    final options = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        _OptionRow(
-          'Modalità',
-          s.isTest ? 'Raccoglie dati: log su file, contatori, pulsante "segna landing"' : 'Schermo pulito, nessun log',
-          s.mode,
-          const [(AppMode.match, 'Partita'), (AppMode.test, 'Test')],
-          (v) => _change((cur) => cur.copyWith(mode: v)),
-        ),
-        if (s.isTest)
-          _OptionRow(
-            'Log',
-            s.fullLog ? 'Una riga per ogni frame (file grandi)' : 'Un riepilogo ogni 10 s più gli eventi',
-            s.fullLog,
-            const [(false, 'Ridotto'), (true, 'Completo')],
-            (v) => _change((cur) => cur.copyWith(fullLog: v)),
-          ),
-        _OptionRow(
-          'Qualità clip',
-          'Le clip arriveranno con un prossimo passo',
-          s.clipQuality,
-          const [(ClipQuality.low, 'Bassa'), (ClipQuality.high, 'Alta')],
-          (v) => _change((cur) => cur.copyWith(clipQuality: v)),
-          disabled: const {ClipQuality.high},
-        ),
-        _OptionRow('Orientamento', 'Bloccato per tutta la sessione, tranne "Automatico"', s.orientation, const [
-          (OrientationChoice.landscape, 'Orizzontale'),
-          (OrientationChoice.portrait, 'Verticale'),
-          (OrientationChoice.auto, 'Automatico'),
-        ], (v) => _change((cur) => cur.copyWith(orientation: v))),
-      ],
-    );
-
-    // Stessi pezzi, disposti in base all'orientamento: in orizzontale opzioni a sinistra, titolo e
-    // "Avvia" a destra; in verticale tutto in colonna. SingleChildScrollView: se lo schermo è
-    // piccolo si scorre invece di tagliare il contenuto.
+    // Stessi pezzi, disposti in base all'orientamento. In tutti e due i casi AVVIA resta fermo in
+    // basso (dove arriva il pollice) e solo le opzioni scorrono se lo schermo è piccolo.
     return Scaffold(
       body: SafeArea(
         child: OrientationBuilder(
           builder: (context, orientation) => orientation == Orientation.landscape
+              // Orizzontale: a sinistra titolo, modalità e AVVIA; a destra le opzioni.
               ? Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     Expanded(
-                      flex: 2,
-                      child: SingleChildScrollView(padding: const EdgeInsets.all(16), child: options),
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(24, 20, 12, 20),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [header, const SizedBox(height: 20), modes, const Spacer(), startButton],
+                        ),
+                      ),
                     ),
                     Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.all(24),
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(12, 20, 24, 20),
                         child: Column(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          crossAxisAlignment: CrossAxisAlignment.end,
-                          children: [title, startButton],
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [options, const SizedBox(height: 10), footer],
                         ),
                       ),
                     ),
                   ],
                 )
-              : SingleChildScrollView(
-                  padding: const EdgeInsets.all(24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      title,
-                      const SizedBox(height: 24),
-                      options,
-                      const SizedBox(height: 32),
-                      Center(child: startButton),
-                    ],
-                  ),
+              // Verticale: tutto in colonna, AVVIA a tutta larghezza in fondo.
+              : Column(
+                  children: [
+                    Expanded(
+                      child: SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(20, 24, 20, 8),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            header,
+                            const SizedBox(height: 28),
+                            modes,
+                            const SizedBox(height: 20),
+                            options,
+                            const SizedBox(height: 10),
+                            footer,
+                          ],
+                        ),
+                      ),
+                    ),
+                    Padding(padding: const EdgeInsets.fromLTRB(20, 8, 20, 20), child: startButton),
+                  ],
                 ),
         ),
       ),
@@ -183,41 +166,172 @@ class _StartPageState extends State<StartPage> {
   }
 }
 
-/// Una scelta della schermata iniziale: titolo, pulsanti affiancati (SegmentedButton, uno
-/// selezionato) e una riga di aiuto. `T` è il tipo del valore scelto (come un template C++):
-/// AppMode, bool, ClipQuality, OrientationChoice.
-class _OptionRow<T> extends StatelessWidget {
-  final String label;
-  final String? help;
-  final T value;
-  final List<(T, String)> choices; // (valore, testo del pulsante)
-  final void Function(T) onChanged;
-  final Set<T> disabled; // scelte visibili ma non selezionabili
+/// Logo, nome dell'app e una riga che dice a cosa serve.
+class _Header extends StatelessWidget {
+  final Color accent;
 
-  const _OptionRow(this.label, this.help, this.value, this.choices, this.onChanged, {this.disabled = const {}});
+  const _Header({required this.accent});
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 8),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: theme.textTheme.titleMedium),
-          const SizedBox(height: 4),
-          SegmentedButton<T>(
-            segments: [
-              for (final (v, text) in choices)
-                ButtonSegment(value: v, label: Text(text), enabled: !disabled.contains(v)),
+    return Row(
+      children: [
+        AppLogo(color: accent),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Tchoukball Landing', style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w700)),
+              Text(
+                'Allarme per i falli di atterraggio',
+                style: theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurfaceVariant),
+              ),
             ],
-            selected: {value},
-            onSelectionChanged: (sel) => onChanged(sel.first),
-            showSelectedIcon: false,
           ),
-          if (help != null) Text(help!, style: theme.textTheme.bodySmall),
-        ],
+        ),
+      ],
+    );
+  }
+}
+
+/// Le due schede della modalità, affiancate e alte uguali (IntrinsicHeight misura la più alta).
+class _ModeChoice extends StatelessWidget {
+  final AppMode mode;
+  final void Function(AppMode) onChanged;
+
+  const _ModeChoice({required this.mode, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) => IntrinsicHeight(
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: ModeCard(
+            icon: Icons.sports_handball,
+            title: 'Partita',
+            description: "Schermo pulito, solo l'allarme",
+            color: modeColor(AppMode.match),
+            selected: mode == AppMode.match,
+            onTap: () => onChanged(AppMode.match),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Expanded(
+          child: ModeCard(
+            icon: Icons.science_outlined,
+            title: 'Test',
+            description: 'Log su file, contatori, "segna landing"',
+            color: modeColor(AppMode.test),
+            selected: mode == AppMode.test,
+            onTap: () => onChanged(AppMode.test),
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
+/// Le scelte secondarie raccolte in un riquadro. AnimatedSize fa scorrere dolcemente il riquadro
+/// quando la riga del log compare (Test) o sparisce (Partita), invece di farlo saltare.
+class _OptionsCard extends StatelessWidget {
+  final AppSettings settings;
+  final Color accent;
+  final void Function(AppSettings Function(AppSettings)) change;
+
+  const _OptionsCard({required this.settings, required this.accent, required this.change});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = settings;
+    return Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: AnimatedSize(
+        duration: const Duration(milliseconds: 200),
+        alignment: Alignment.topCenter,
+        child: Column(
+          children: [
+            OptionRow<OrientationChoice>(
+              icon: Icons.screen_rotation_alt,
+              label: 'Orientamento',
+              help: switch (s.orientation) {
+                OrientationChoice.landscape => 'Orizzontale, bloccato per tutta la sessione',
+                OrientationChoice.portrait => 'Verticale, bloccato per tutta la sessione',
+                OrientationChoice.auto => 'Automatico: segue la rotazione del telefono',
+              },
+              value: s.orientation,
+              choices: const [
+                (value: OrientationChoice.landscape, label: 'Orizzontale', icon: Icons.stay_current_landscape),
+                (value: OrientationChoice.portrait, label: 'Verticale', icon: Icons.stay_current_portrait),
+                (value: OrientationChoice.auto, label: 'Automatico', icon: Icons.screen_rotation),
+              ],
+              onChanged: (v) => change((cur) => cur.copyWith(orientation: v)),
+              accent: accent,
+            ),
+            if (s.isTest)
+              OptionRow<bool>(
+                icon: Icons.description_outlined,
+                label: 'Log',
+                help: s.fullLog ? 'Una riga per ogni frame (file grandi)' : 'Un riepilogo ogni 10 s più gli eventi',
+                value: s.fullLog,
+                choices: const [
+                  (value: false, label: 'Ridotto', icon: null),
+                  (value: true, label: 'Completo', icon: null),
+                ],
+                onChanged: (v) => change((cur) => cur.copyWith(fullLog: v)),
+                accent: accent,
+              ),
+            OptionRow<ClipQuality>(
+              icon: Icons.movie_outlined,
+              label: 'Qualità clip',
+              help: 'Le clip arriveranno con un prossimo passo',
+              value: s.clipQuality,
+              choices: const [
+                (value: ClipQuality.low, label: 'Bassa', icon: null),
+                (value: ClipQuality.high, label: 'Alta', icon: null),
+              ],
+              onChanged: (v) => change((cur) => cur.copyWith(clipQuality: v)),
+              accent: accent,
+              disabled: const {ClipQuality.high},
+            ),
+          ],
+        ),
       ),
     );
   }
+}
+
+/// Il pulsante grande in basso, nel colore della modalità e con il suo nome.
+class _StartButton extends StatelessWidget {
+  final bool isTest;
+  final Color accent;
+  final VoidCallback onPressed;
+
+  const _StartButton({required this.isTest, required this.accent, required this.onPressed});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+    width: double.infinity,
+    height: 64,
+    child: FilledButton.icon(
+      key: kStartButtonKey,
+      onPressed: onPressed,
+      icon: const Icon(Icons.play_arrow_rounded, size: 34),
+      label: Text(
+        isTest ? 'AVVIA TEST' : 'AVVIA PARTITA',
+        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700, letterSpacing: 1.2),
+      ),
+      style: FilledButton.styleFrom(
+        backgroundColor: accent,
+        foregroundColor: Colors.black.withValues(alpha: 0.87),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      ),
+    ),
+  );
 }

@@ -62,6 +62,7 @@ class LandingApp extends StatelessWidget {
   Widget build(BuildContext context) {
     return MaterialApp(
       title: 'Landing Detector',
+      debugShowCheckedModeBanner: false, // niente striscia "DEBUG" nell'angolo
       // Tema scuro: si legge meglio sopra la camera e in palestra.
       theme: buildAppTheme(),
       home: StartPage(useSensors: useSensors),

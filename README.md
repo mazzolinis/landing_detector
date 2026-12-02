@@ -72,13 +72,22 @@ lib/
   logic/                    pure Dart, unit tested: LandingLogic, FrameReport, ZoneState,
                             ZoneCalibrator, MotionMonitor, zone drawing on the mask grid
   logging/                  log level, session log file, periodic summary, thermal text
-  ui/start/                 start screen
+  ui/start/                 start screen: page, mode cards, option rows, logo
   ui/detection/             live screen: page (layout), controller (state: sensors, timers,
                             calibration, log, alarm, drawing), status pill, command bar,
                             settings sheet, overlay painter, grid <-> screen mapping
-  ui/common/                theme and shared round buttons
+  ui/common/                theme (mode colours) and shared round buttons
 test/                       same folders as lib/, plus test/helpers/ (fake detections, widget helpers)
 ```
+
+## Screenshots without a phone
+
+```bash
+flutter test tool/screenshot_test.dart --update-goldens
+```
+
+Renders the start screen (portrait/landscape, Match/Test) to PNG files in `tool/screenshots/`
+(ignored by git), with the real Roboto font and Material icons taken from the Flutter SDK.
 
 ## Replay of recorded videos on the PC
 

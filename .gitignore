@@ -72,3 +72,4 @@ __pycache__/
 
 # Native build cache of the local plugin copy (CMake)
 .cxx/
+tool/screenshots/

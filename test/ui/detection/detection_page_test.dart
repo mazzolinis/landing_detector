@@ -9,6 +9,7 @@ import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logging/log_config.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:landing_detector/ui/detection/detection_page.dart';
+import 'package:landing_detector/ui/start/start_page.dart';
 
 import '../../helpers/widget_helpers.dart';
 
@@ -26,7 +27,7 @@ void main() {
       expect(find.textContaining('CALIBRAZIONE'), findsOneWidget); // pillola di stato
       await tester.binding.handlePopRoute(); // il gesto "indietro" di Android
       await settle(tester);
-      expect(find.text('AVVIA'), findsOneWidget);
+      expect(find.byKey(kStartButtonKey), findsOneWidget);
     });
   }
 
@@ -131,7 +132,7 @@ void main() {
     await settle(tester);
     await tester.tap(find.text('Termina sessione'));
     await settle(tester);
-    expect(find.text('AVVIA'), findsOneWidget);
+    expect(find.byKey(kStartButtonKey), findsOneWidget);
   });
 
   testWidgets('Log completo acceso e spento a metà sessione (solo in Test)', (tester) async {

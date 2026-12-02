@@ -8,6 +8,7 @@ import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:landing_detector/main.dart';
+import 'package:landing_detector/ui/start/start_page.dart';
 
 /// Schermo da telefono: 2400x1080 pixel fisici, in verticale o in orizzontale.
 void phoneScreen(WidgetTester tester, {required bool landscape}) {
@@ -21,7 +22,7 @@ Future<void> openLive(WidgetTester tester, {Map<String, Object> prefs = const {}
   SharedPreferences.setMockInitialValues(prefs); // archivio delle impostazioni finto e vuoto
   await tester.pumpWidget(const LandingApp(useSensors: false));
   await tester.pumpAndSettle(); // aspetta la lettura delle impostazioni
-  await tester.tap(find.text('AVVIA'));
+  await tester.tap(find.byKey(kStartButtonKey));
   await settle(tester);
 }
 
