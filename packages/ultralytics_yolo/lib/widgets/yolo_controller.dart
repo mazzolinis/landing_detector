@@ -230,6 +230,7 @@ class YOLOViewController {
         'analysisHeight': config.analysisResolution?.height.round(),
         'maskClasses': config.maskClasses, // [landing_detector]
         'timingLogs': config.timingLogs, // [landing_detector]
+        'remoteAddress': config.remoteAddress, // [landing_detector]
       });
 
   Future<String?> scanQRCode() => _invoke<String>('scanQRCode');
@@ -240,6 +241,14 @@ class YOLOViewController {
   /// before the view is ready). Keys: `batteryC`, `thermalStatus` (0-6), `thermalHeadroom`.
   Future<Map<dynamic, dynamic>?> getThermalInfo() =>
       _invoke<Map<dynamic, dynamic>>('getThermalInfo');
+
+  /// [landing_detector] Statistics of the connection to the PC (network on the PC, Android only)
+  /// since the previous call, then reset; null with the network on the phone. Keys: `connected`,
+  /// `address`, `seconds`, `answersPerS`, `sent`, `answers`, `skipped`, `disconnections`, `jpegMs`,
+  /// `jpegKB`, `sendMs`, `mbitPerS`, `rttMs`, `rttMaxMs`, `latencyMs`, `latencyMaxMs`, `pcDecodeMs`,
+  /// `pcNetMs`, `pcPostMs` (times in ms).
+  Future<Map<dynamic, dynamic>?> getRemoteStats() =>
+      _invoke<Map<dynamic, dynamic>>('getRemoteStats');
 
   Future<void> stop() => _invoke('stop');
 

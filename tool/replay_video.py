@@ -11,20 +11,31 @@ Uso (dalla cartella "tchoukball landing project", con il venv attivo):
     python landing_detector/tool/replay_video.py test_videos/*.mp4     # uno o più video
 
 Opzioni utili:
-    --model models/landing_n640_v6.tflite   rete da usare (default: la stessa dell'app)
+    --model models/landing_n640_v6.tflite   rete da usare (default: la stessa dell'app);
+                                             anche un .pt (es. models/landing_s_1280_v8.pt)
+    --imgsz 1280  oppure  --imgsz 960,1280   risoluzione della rete (altezza,larghezza); di solito
+                                             non serve: si ricava dal modello (vedi model_imgsz)
+    --device cpu / 0                         CPU o GPU (default: GPU per i .pt se c'è, CPU per i .tflite)
     --cycle-ms 45                            un'analisi ogni 45 ms, come il telefono dal vivo
     --all-frames                             analizza tutti i frame (il punteggio scatta prima!)
     --start 10 --end 40                      solo un tratto del video (secondi)
 
+Confronto tra reti (pipeline P, passo P0): stesso video, un JSON per rete (il nome del file
+contiene il nome del modello), poi replay_test.dart su tutta la cartella:
+    python landing_detector/tool/replay_video.py test_videos/*.mp4 --model models/landing_s_1280_v8.pt
+
 Cosa imita del telefono:
 - stessa rete (.tflite), confidenza 0.25, IoU 0.5, al massimo 30 rilevamenti, NMS per classe;
 - maschere sulla stessa griglia: 1/4 della risoluzione della rete, senza il bordo del letterbox
-  (es. video 16:9 → 160x90 celle; la camera del telefono, 4:3, dà 160x120);
+  (es. video 16:9 → 160x90 celle a 640, 320x180 a 1280; la camera del telefono, 4:3, dà 160x120);
 - ritmo: si analizza un frame ogni --cycle-ms, prendendo l'ultimo frame disponibile in quel
   momento, come fa la camera dal vivo;
 - maschere solo per portatori e zona (la palla, come nell'app, arriva senza maschera).
-Differenze: qui la rete gira sulla CPU del PC, non sulla GPU del telefono (numeri quasi uguali),
-e il campo inquadrato è quello del video (16:9), non quello della camera dell'app (4:3).
+Differenze: qui la rete gira sulla CPU o sulla GPU del PC, non sulla GPU del telefono (numeri quasi
+uguali), e il campo inquadrato è quello del video (16:9), non quello della camera dell'app (4:3).
+Con un .pt Ultralytics riduce il bordo del letterbox al minimo (es. 16:9 a 640 → 640x384 invece di
+640x640): la griglia del frame non cambia, perché il ritaglio si calcola dalla forma vera delle
+maschere (content_rect).
 """
 
 import argparse
@@ -32,13 +43,15 @@ import json
 import time
 from pathlib import Path
 
+import re
+
 import cv2
 import numpy as np
+import torch
 from ultralytics import YOLO
 
 PROJECT = Path(__file__).resolve().parents[1]  # cartella landing_detector
 DEFAULT_MODEL = PROJECT.parent / "models" / "landing_n640_v6.tflite"
-IMGSZ = 640
 CONF = 0.25  # come confidenceThreshold dell'app
 IOU = 0.5  # come defaultIouThreshold del plugin
 MAX_DET = 30  # come numItemsThreshold del plugin
@@ -58,22 +71,49 @@ def rle(mask: np.ndarray) -> str:
     return ",".join(map(str, runs))
 
 
-def content_rect(h0: int, w0: int):
-    """Parte dell'ingresso 640x640 occupata dall'immagine (il resto è il bordo del letterbox).
+def content_rect(h0: int, w0: int, h_in: int, w_in: int):
+    """Parte dell'ingresso della rete (h_in x w_in) occupata dall'immagine h0 x w0; il resto è il
+    bordo del letterbox.
 
     Stessa formula di Ultralytics (LetterBox): scala per far stare l'immagine, bordo diviso a metà.
+    h_in x w_in è la forma vera delle maschere (= ingresso della rete): 640x640 per un .tflite
+    quadrato, 480x640 per uno rettangolare, la misura minima (es. 384x640) per un .pt.
     """
-    gain = min(IMGSZ / h0, IMGSZ / w0)
+    gain = min(h_in / h0, w_in / w0)
     nw, nh = round(w0 * gain), round(h0 * gain)
-    left = round((IMGSZ - nw) / 2 - 0.1)
-    top = round((IMGSZ - nh) / 2 - 0.1)
+    left = round((w_in - nw) / 2 - 0.1)
+    top = round((h_in - nh) / 2 - 0.1)
     return top, left, nh, nw
+
+
+def model_imgsz(model, path: str):
+    """Risoluzione con cui usare la rete: [altezza, larghezza] oppure un solo lato (quadrato).
+
+    - .pt: quella dell'addestramento (salvata nel file): training e uso devono coincidere;
+    - .tflite: dal nome, secondo la convenzione del progetto: landing_<arch><L>x<A>_v<N>
+      (L = larghezza, A = altezza) oppure landing_<arch><lato>_v<N>.
+    """
+    if path.endswith(".pt"):
+        return model.overrides.get("imgsz", 640)
+    m = re.search(r"_[a-z]+(\d+)x(\d+)_v\d+", Path(path).stem)
+    if m:
+        return [int(m.group(2)), int(m.group(1))]  # Ultralytics vuole (altezza, larghezza)
+    m = re.search(r"_[a-z]+_?(\d+)_v\d+", Path(path).stem)
+    return int(m.group(1)) if m else 640
+
+
+def parse_imgsz(text: str):
+    """--imgsz "1280" → 1280; "960,1280" → [960, 1280] (altezza, larghezza)."""
+    parts = [int(v) for v in text.split(",")]
+    return parts[0] if len(parts) == 1 else parts
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("videos", nargs="+", help="uno o più video")
     ap.add_argument("--model", default=str(DEFAULT_MODEL))
+    ap.add_argument("--imgsz", type=parse_imgsz, default=None, help='es. 1280 o "960,1280" (default: dal modello)')
+    ap.add_argument("--device", default=None, help="cpu, 0 (GPU); default: GPU per i .pt se c'è")
     ap.add_argument("--cycle-ms", type=float, default=45.0, help="ms tra due analisi (telefono: ~45)")
     ap.add_argument("--all-frames", action="store_true", help="analizza tutti i frame")
     ap.add_argument("--start", type=float, default=0.0, help="secondo di inizio")
@@ -83,6 +123,12 @@ def main():
     if args.out and len(args.videos) > 1:
         raise SystemExit("--out si può usare solo con un video")
     model = YOLO(args.model, task="segment")
+    if args.imgsz is None:
+        args.imgsz = model_imgsz(model, args.model)
+    if args.device is None:
+        # LiteRT gira sulla CPU; un .pt va sulla GPU NVIDIA se c'è (molto più veloce a 1280)
+        args.device = "0" if args.model.endswith(".pt") and torch.cuda.is_available() else "cpu"
+    print(f"Modello {Path(args.model).name}, imgsz {args.imgsz}, device {args.device}")
     for v in args.videos:
         analyze(Path(v), model, args)
     print("Ora, dalla cartella landing_detector:\n  flutter test tool/replay_test.dart --dart-define=REPLAY=data_logs/replay")
@@ -105,6 +151,7 @@ def analyze(video: Path, model, args):
     frames = []
     grid = None
     frame_size = None
+    net_in = None  # forma vera dell'ingresso della rete (altezza, larghezza), dalle maschere
     next_t = args.start  # istante (s) della prossima analisi
     index = -1
     t_start = time.time()
@@ -127,11 +174,14 @@ def analyze(video: Path, model, args):
 
         h0, w0 = img.shape[:2]
         frame_size = [w0, h0]
-        top, left, nh, nw = content_rect(h0, w0)
-        r = model.predict(img, imgsz=IMGSZ, conf=CONF, iou=IOU, max_det=MAX_DET, verbose=False)[0]
+        r = model.predict(img, imgsz=args.imgsz, conf=CONF, iou=IOU, max_det=MAX_DET,
+                          device=args.device, verbose=False)[0]
 
         dets = []
-        masks = None if r.masks is None else r.masks.data.cpu().numpy()  # (n, 640, 640), 0/1
+        masks = None if r.masks is None else r.masks.data.cpu().numpy()  # (n, altezza, larghezza), 0/1
+        if masks is not None:
+            net_in = masks.shape[1:]
+            top, left, nh, nw = content_rect(h0, w0, *net_in)
         for k in range(len(r.boxes)):
             cls = r.names[int(r.boxes.cls[k])]
             conf = round(float(r.boxes.conf[k]), 3)
@@ -151,12 +201,16 @@ def analyze(video: Path, model, args):
             print(f"  {t:6.1f} s di video, {len(frames)} frame analizzati ({spent:.0f} s)", flush=True)
 
     cap.release()
-    if grid is None and frame_size:  # nessuna maschera nel video: griglia calcolata dalla forma
-        top, left, nh, nw = content_rect(frame_size[1], frame_size[0])
+    if grid is None and frame_size:  # nessuna maschera nel video: griglia stimata da imgsz
+        side = max(args.imgsz) if isinstance(args.imgsz, list) else args.imgsz
+        top, left, nh, nw = content_rect(frame_size[1], frame_size[0], side, side)
         grid = [len(range(2, nw, 4)), len(range(2, nh, 4))]
     data = {
         "video": str(video),
         "model": str(args.model),
+        "imgsz": args.imgsz,
+        "net_input": list(net_in) if net_in else None,
+        "device": args.device,
         "fps": fps,
         "frame_size": frame_size,
         "grid": grid,
@@ -166,7 +220,7 @@ def analyze(video: Path, model, args):
     }
     out.write_text(json.dumps(data, separators=(",", ":")))
     print(f"Fatto: {len(frames)} frame analizzati su {index + 1} in {time.time() - t_start:.0f} s, "
-          f"griglia {grid}, video {frame_size} a {fps:.1f} fps")
+          f"griglia {grid}, ingresso rete {net_in}, video {frame_size} a {fps:.1f} fps")
     print(f"Salvato in {out}")
 
 

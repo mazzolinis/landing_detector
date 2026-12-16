@@ -175,6 +175,16 @@ class _DetectionPageState extends State<DetectionPage> {
               ),
             ),
 
+          // Livello 3b: bordo arancione fisso mentre non arrivano risultati (PC che non risponde).
+          if (c.noResults)
+            Positioned.fill(
+              child: IgnorePointer(
+                child: Container(
+                  decoration: BoxDecoration(border: Border.all(color: Colors.orange, width: 14)),
+                ),
+              ),
+            ),
+
           // Livello 4: tutto ciò che sta sopra l'immagine, dentro l'area sicura (SafeArea: lontano
           // da notch e angoli arrotondati).
           SafeArea(
@@ -189,7 +199,16 @@ class _DetectionPageState extends State<DetectionPage> {
                 ),
 
                 // Messaggio breve al centro (calibrazione, analisi ferma, errore del modello).
-                if (_centerMessage() case final message?)
+                // L'avviso "nessun risultato" ha la precedenza (tranne l'errore del modello).
+                if (c.noResults && c.modelError == null)
+                  Align(
+                    alignment: const Alignment(0, -0.35),
+                    child: MessageBox(
+                      '⚠ ${c.noResultsReason.toUpperCase()}\nnessun rilevamento, nessun allarme',
+                      color: Colors.deepOrange.shade900.withValues(alpha: 0.85),
+                    ),
+                  )
+                else if (_centerMessage() case final message?)
                   Align(alignment: const Alignment(0, -0.35), child: MessageBox(message)),
 
                 // Comandi: colonna a destra (orizzontale) o riga in basso (verticale). Durante il

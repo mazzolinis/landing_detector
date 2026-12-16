@@ -52,6 +52,27 @@ Every change is marked with a `[landing_detector]` comment in the sources.
    temperature, the Android thermal status (0-6) and the thermal headroom (1.0 = "severe").
    CPU/GPU temperatures are not accessible to apps.
 
+8. **Network on a PC** (`RemotePredictor.kt`, new file; Android only): with the streaming option
+   `remoteAddress` ("host:port", Dart `YOLOStreamingConfig.remoteAddress`, Kotlin
+   `YOLOStreamConfig.remoteAddress`, parsed in both places of `YOLOPlatformView`), `YOLOView.onFrame`
+   passes the frame to a `RemotePredictor` instead of the local predictor (which stays loaded). The
+   predictor JPEG-encodes the camera bitmap, sends it over TCP to the app's PC server
+   (`server/landing_server.py`) with frame number, capture timestamp, rotation and wanted mask
+   classes, and turns each answer (boxes + bit-packed masks on the grid) into the same `YOLOResult`
+   the local `Segmenter` builds. Sending and receiving are separate: `onFrame` (analysis thread)
+   sends a frame only if `RemotePredictor.readyToSend()` (connected, fewer than 2 frames waiting for
+   an answer, 1 at rest) and otherwise drops it before the bitmap conversion, never waiting; a
+   receiver thread per connection reads the answers and passes each one at once to
+   `YOLOView.publishResult` (overlay, callbacks and streaming, moved out of `onFrame` unchanged and
+   shared with the local path). `lastInferenceTime` is `@Volatile` (written by the receiver: the
+   rest timer counts from the last answer). A frame pending for 1 s → connection closed, reconnect
+   every 1 s from the analysis thread. Frames the PC skipped or never answered send nothing to Dart.
+   Averages every 10 s in logcat, tag `LandingRemote`; one line per frame with `timingLogs`. The
+   same averages are returned to Dart by `YOLOViewController.getRemoteStats()` (method channel
+   `getRemoteStats` → `YOLOView.takeRemoteStats()`; averages since the previous call, then reset;
+   null with the local network), so the app can write them in its own log.
+   `YOLOView.stop()` closes the connection. The native overlay shows boxes only (no colour mask image).
+
 ## Known caveats
 
 - The original throttling (`inferenceFrequency`) counts the interval from the **end** of the

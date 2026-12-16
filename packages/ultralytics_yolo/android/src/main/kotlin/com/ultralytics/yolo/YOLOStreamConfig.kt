@@ -39,7 +39,11 @@ data class YOLOStreamConfig(
     val maskClasses: Set<String>? = null,
 
     // [landing_detector] Write the "LandingTiming" time-budget lines to logcat (diagnostics only).
-    val timingLogs: Boolean = false
+    val timingLogs: Boolean = false,
+
+    // [landing_detector] "host:port" of the PC server (pipeline P): frames are analysed there instead of on
+    // the phone (RemotePredictor). null = network on the phone.
+    val remoteAddress: String? = null
     
     // Note: annotatedImage is intentionally excluded for YOLOView
     // YOLOView uses Canvas drawing (real-time overlay), not bitmap generation

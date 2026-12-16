@@ -103,7 +103,7 @@ class _StartPageState extends State<StartPage> {
     final options = _OptionsCard(settings: s, accent: accent, change: _change);
     final startButton = _StartButton(isTest: s.isTest, accent: accent, onPressed: _start);
     final footer = Text(
-      'Modello ${modelNameFor(s.orientation)}',
+      kUsePc ? 'Rete sul PC $kPcAddress' : 'Modello ${modelNameFor(s.orientation)}',
       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.outline),
     );
 

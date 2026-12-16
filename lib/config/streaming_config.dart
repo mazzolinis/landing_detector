@@ -10,7 +10,8 @@ import 'package:landing_detector/logging/log_config.dart';
 YOLOStreamingConfig streamingConfigFor({required bool active, required bool calibrating}) => YOLOStreamingConfig.custom(
   includeMasks: true, // servono le maschere in Dart per la logica
   inferenceFrequency: active ? null : kIdleHz, // null = nessun limite
-  analysisResolution: kAnalysisResolution,
+  analysisResolution: kSessionAnalysisResolution, // 1280x960 se la rete è sul PC
+  remoteAddress: kUsePc ? kPcAddress : null, // rete sul PC (P1): vedi kPcAddress
   maskClasses: calibrating ? kCalibMaskClasses : kCarrierClasses,
   timingLogs: LogConfig.full, // le righe "LandingTiming" del plugin solo nel log completo
 );

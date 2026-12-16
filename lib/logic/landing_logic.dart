@@ -17,6 +17,16 @@ import 'package:landing_detector/logic/zone_calibrator.dart';
 import 'package:landing_detector/logic/zone_grid.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 
+/// Celle dei piedi che devono stare nella zona su una griglia [gridW] x [gridH]: la soglia
+/// kFeetMinAreaPx (in pixel² del frame di riferimento) divisa per l'area di una cella.
+/// Griglia 160x120 → 3 celle; 320x240 → 12. Almeno 1 cella anche sulle griglie molto grosse.
+int feetMinCells(int gridW, int gridH) {
+  final longSide = math.max(gridW, gridH);
+  if (longSide == 0) return 1;
+  final cellPx = kRefFrameLongSide / longSide; // lato di una cella in pixel di riferimento
+  return math.max(1, (kFeetMinAreaPx / (cellPx * cellPx)).round());
+}
+
 /// Contiene lo stato che sopravvive tra un frame e l'altro: zona proibita e punteggio.
 /// La decisione "landing sì/no" invece usa solo il frame corrente (analisi a frame singolo).
 class LandingLogic {
@@ -318,7 +328,7 @@ class LandingLogic {
       // Un "record" (a, b, c): restituisce più valori insieme, come std::tuple + structured binding.
       (feetCells, feetInZone, feetTop) = _countFeetInZone(carrierMask);
     }
-    final landing = feetInZone >= kFeetMinCells && feetInZone >= kFeetMinFraction * feetCells;
+    final landing = feetInZone >= feetMinCells(_gridW, _gridH) && feetInZone >= kFeetMinFraction * feetCells;
 
     // 4. Punteggio mobile e allarme.
     _score = landing ? math.min(_score + 1, kScoreMax) : math.max(_score - 1, 0);

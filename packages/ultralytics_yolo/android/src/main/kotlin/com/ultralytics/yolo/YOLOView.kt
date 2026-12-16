@@ -88,7 +88,7 @@ class YOLOView @JvmOverloads constructor(
     private var frameNumberCounter: Long = 0
     
     // Throttling variables for performance control
-    private var lastInferenceTime: Long = 0
+    @Volatile private var lastInferenceTime: Long = 0 // [landing_detector] also written by the PC receiver thread
     private var targetFrameInterval: Long? = null // in nanoseconds
     private var throttleInterval: Long? = null // in nanoseconds
     
@@ -170,6 +170,35 @@ class YOLOView @JvmOverloads constructor(
 
     private var inferenceResult: YOLOResult? = null
     private var predictor: Predictor? = null
+
+    // [landing_detector] Network on the PC (pipeline P): when streamConfig.remoteAddress is set, frames go to
+    // the PC instead of the local predictor (which stays loaded). Frames are sent on the analysis thread;
+    // the answers arrive on the receiver thread of RemotePredictor and go to publishResult at once.
+    @Volatile private var remotePredictor: RemotePredictor? = null
+
+    /** [landing_detector] Statistics of the connection to the PC since the previous call (null = local network). */
+    fun takeRemoteStats(): Map<String, Any>? = remotePredictor?.takeStats()
+
+    /** [landing_detector] The remote predictor for [address] (null = local network), reusing the open one. */
+    private fun remotePredictorFor(address: String?): RemotePredictor? {
+        val current = remotePredictor
+        if (current != null && current.address == address) return current
+        current?.close()
+        remotePredictor = address?.let { a ->
+            RemotePredictor(a).also { it.onAnswer = ::publishRemoteResult }
+        }
+        return remotePredictor
+    }
+
+    /** [landing_detector] An answer of the PC (receiver thread): to Dart and the overlay, as a local result. */
+    private fun publishRemoteResult(result: YOLOResult) {
+        if (isStopped) return
+        try {
+            publishResult(result)
+        } catch (e: Exception) {
+            Log.e(TAG, "Error publishing the PC result", e)
+        }
+    }
     private var task: YOLOTask = YOLOTask.DETECT
     private var modelName: String = "Model"
 
@@ -1426,6 +1455,46 @@ class YOLOView @JvmOverloads constructor(
         }
     }
 
+    /**
+     * [landing_detector] A result for the overlay, the callbacks and the stream to Dart (with output
+     * throttling). Moved out of onFrame unchanged, so that the answers of the PC (receiver thread) take
+     * the same path as the local results (analysis thread). Returns the conversion time for the timings.
+     */
+    private fun publishResult(result: YOLOResult): Long {
+        var convertNs = 0L
+        inferenceResult = result
+
+        // Callback
+        inferenceCallback?.invoke(result)
+
+        // Streaming callback (with output throttling)
+        streamCallback?.let { callback ->
+            if (shouldProcessFrame()) {
+                updateLastInferenceTime()
+
+                // Convert to stream data and send
+                val tConvertStart = System.nanoTime()
+                val streamData = convertResultToStreamData(result)
+                convertNs = System.nanoTime() - tConvertStart
+                // Add timestamp and frame info
+                val enhancedStreamData = HashMap<String, Any>(streamData)
+                enhancedStreamData["timestamp"] = System.currentTimeMillis()
+                enhancedStreamData["frameNumber"] = frameNumberCounter++
+                // Dimensions of the upright frame that (normalized) detection coordinates refer to (#506)
+                enhancedStreamData["imageWidth"] = result.origShape.width
+                enhancedStreamData["imageHeight"] = result.origShape.height
+
+                callback.invoke(enhancedStreamData)
+            }
+        }
+
+        // Update overlay
+        post {
+            overlayView.invalidate()
+        }
+        return convertNs
+    }
+
     private fun onFrame(imageProxy: ImageProxy) {
         // Early return if view is stopped to prevent accessing closed resources
         if (isStopped) {
@@ -1441,6 +1510,17 @@ class YOLOView @JvmOverloads constructor(
             return
         }
         val tStart = System.nanoTime() // [landing_detector]
+        // [landing_detector] Network on the PC: send only with a free slot (fewer than 2 frames waiting for
+        // an answer; at rest, when the timer above allows it, only if none is waiting). Otherwise drop the
+        // frame now, before the bitmap conversion: the thread never waits, the next frame will be fresh.
+        val remote = remotePredictorFor(streamConfig?.remoteAddress)
+        if (remote != null) {
+            val maxInFlight = if (inferenceFrameInterval != null) 1 else RemotePredictor.MAX_IN_FLIGHT
+            if (!remote.readyToSend(maxInFlight)) {
+                imageProxy.close()
+                return
+            }
+        }
 
         val w = imageProxy.width
         val h = imageProxy.height
@@ -1474,6 +1554,32 @@ class YOLOView @JvmOverloads constructor(
             }
         }
         if (scanningQR) {
+            imageProxy.close()
+            return
+        }
+
+        // [landing_detector] Network on the PC: encode and send, then return at once. The answer arrives
+        // later on the receiver thread (publishRemoteResult). See RemotePredictor.kt.
+        if (remote != null) {
+            if (!isStopped) {
+                val tBitmapEnd = System.nanoTime()
+                try {
+                    syncTargetRotation()
+                    val rotationDegrees = imageProxy.imageInfo.rotationDegrees
+                    val isRotated = rotationDegrees % 180 != 0
+                    remote.cameraRotationDegrees = rotationDegrees
+                    remote.maskClasses = streamConfig?.maskClasses
+                    remote.captureTimestampNs = imageProxy.imageInfo.timestamp
+                    remote.frameStartNs = tStart
+                    remote.timingLogs = streamConfig?.timingLogs == true
+                    remote.send(bitmap, if (isRotated) h else w, if (isRotated) w else h, rotateForCamera = true)
+                } catch (e: Exception) {
+                    Log.e(TAG, "Error sending the frame to the PC", e)
+                }
+                val tEnd = System.nanoTime()
+                // "predict" = JPEG + send; the conversion of the answer happens on the receiver thread.
+                recordTiming(tStart, tBitmapEnd, tBitmapEnd, tEnd, 0L, tEnd, 0)
+            }
             imageProxy.close()
             return
         }
@@ -1519,7 +1625,6 @@ class YOLOView @JvmOverloads constructor(
                     isLandscape = isLandscape
                 )
                 val tPredictEnd = System.nanoTime() // [landing_detector]
-                var convertNs = 0L // [landing_detector]
 
                 // Apply originalImage if streaming config requires it
                 val resultWithOriginalImage = if (streamConfig?.includeOriginalImage == true) {
@@ -1527,39 +1632,8 @@ class YOLOView @JvmOverloads constructor(
                 } else {
                     result
                 }
-                
-                inferenceResult = resultWithOriginalImage
-
-                // Log
-                
-                // Callback
-                inferenceCallback?.invoke(resultWithOriginalImage)
-                
-                // Streaming callback (with output throttling)
-                streamCallback?.let { callback ->
-                    if (shouldProcessFrame()) {
-                        updateLastInferenceTime()
-                        
-                        // Convert to stream data and send
-                        val tConvertStart = System.nanoTime() // [landing_detector]
-                        val streamData = convertResultToStreamData(resultWithOriginalImage)
-                        convertNs = System.nanoTime() - tConvertStart // [landing_detector]
-                        // Add timestamp and frame info
-                        val enhancedStreamData = HashMap<String, Any>(streamData)
-                        enhancedStreamData["timestamp"] = System.currentTimeMillis()
-                        enhancedStreamData["frameNumber"] = frameNumberCounter++
-                        // Dimensions of the upright frame that (normalized) detection coordinates refer to (#506)
-                        enhancedStreamData["imageWidth"] = resultWithOriginalImage.origShape.width
-                        enhancedStreamData["imageHeight"] = resultWithOriginalImage.origShape.height
-                        
-                        callback.invoke(enhancedStreamData)
-                    }
-                }
-
-                // Update overlay
-                post {
-                    overlayView.invalidate()
-                }
+                // [landing_detector] Overlay, callbacks and streaming moved to publishResult (shared with the PC answers).
+                val convertNs = publishResult(resultWithOriginalImage)
                 // [landing_detector]
                 recordTiming(tStart, tBitmapEnd, tPredictStart, tPredictEnd, convertNs, System.nanoTime(),
                     result.masks?.masks?.count { it.isNotEmpty() } ?: 0)
@@ -2329,6 +2403,10 @@ class YOLOView @JvmOverloads constructor(
         scanQRCode(null)
         // Set stopped flag first to prevent new frames from being processed
         isStopped = true
+        // [landing_detector] Close the connection to the PC (a frame in flight on the analysis thread gets an
+        // IOException and is dropped).
+        remotePredictor?.close()
+        remotePredictor = null
         // A full teardown is not an intentional pause; a later lifecycle restart should rebind normally.
         intentionallyPaused = false
 

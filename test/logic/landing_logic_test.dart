@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 import 'package:landing_detector/config/constants.dart';
+import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 
@@ -199,7 +200,7 @@ void main() {
     final r3 = logic.process([groundInZone]);
 
     expect(r1.landing, isTrue);
-    expect(r1.feetInZone, greaterThanOrEqualTo(kFeetMinCells));
+    expect(r1.feetInZone, greaterThanOrEqualTo(feetMinCells(w, h)));
     expect([r1.alarm, r2.alarm, r3.alarm], [false, false, true]);
     expect(r3.score, 3);
   });
@@ -218,7 +219,9 @@ void main() {
       logic.process([]);
     }
     expect(logic.score, 0);
-    final again = [for (var i = 0; i < 3; i++) logic.process([groundInZone]).alarm];
+    final again = [
+      for (var i = 0; i < 3; i++) logic.process([groundInZone]).alarm,
+    ];
     expect(again.last, isTrue);
   });
 
@@ -245,7 +248,7 @@ void main() {
   });
 
   test('pochi piedi nella zona rispetto al totale → landing (kFeetMinFraction = 0)', () {
-    // Giocatore largo (colonne 8..19): 4 celle nella zona su 24 (17%), sopra kFeetMinCells.
+    // Giocatore largo (colonne 8..19): 4 celle nella zona su 24 (17%), sopra la soglia.
     final wide = det('carrier_ground', 0.7, rectMask(8, 5, 19, 14));
     final r = activeLogic(leftZone).process([wide]);
     expect(r.feetInZone, 4);
@@ -253,12 +256,46 @@ void main() {
     expect(r.landing, isTrue);
   });
 
-  test('meno di kFeetMinCells celle nella zona → NON è landing', () {
-    // Giocatore colonne 9..18: solo la colonna 9 è nella zona, 2 celle (rumore del bordo).
-    final edge = det('carrier_ground', 0.7, rectMask(9, 5, 18, 14));
-    final r = activeLogic(leftZone).process([edge]);
-    expect(r.feetInZone, 2);
-    expect(r.landing, isFalse);
+  // ------------------------------------------------------------------------------------------
+  // Soglia dei piedi in pixel del frame (kFeetMinAreaPx), uguale con ogni griglia
+  // ------------------------------------------------------------------------------------------
+
+  test('soglia dei piedi: stessa area dell\'immagine con ogni griglia', () {
+    expect(feetMinCells(160, 120), 3); // telefono orizzontale: 4x4 pixel per cella
+    expect(feetMinCells(120, 160), 3); // telefono verticale
+    expect(feetMinCells(160, 90), 3); // video 16:9 nel replay
+    expect(feetMinCells(320, 240), 12); // PC a 1280: celle di 2x2 pixel, 4 volte tante
+    expect(feetMinCells(320, 180), 12);
+    expect(feetMinCells(w, h), 1); // griglia finta 20x20 dei test: almeno 1 cella
+  });
+
+  // Zona nella metà sinistra in basso e giocatore basso (piedi = ultime 2 righe) che la tocca
+  // solo con il bordo: [inCols] colonne dentro la zona. Griglia gw x gh, coordinate scalate.
+  FrameReport edgeCase(int gw, int gh, int inCols) {
+    final k = gw ~/ 160; // 1 al telefono, 2 al PC
+    final zone = det('forbidden_area', 0.7, rectMask(0, 60 * k, 80 * k - 1, gh - 1, gw: gw, gh: gh));
+    final player = det('carrier_ground', 0.7, rectMask(80 * k - inCols, 90 * k, 100 * k, 100 * k - 1, gw: gw, gh: gh));
+    return activeLogic(zone).process([player]);
+  }
+
+  test('griglia del telefono: 2 celle nella zona → NO, 4 celle → landing', () {
+    // Giocatore alto 10 righe → piedi 2 righe; 1 colonna dentro = 2 celle (rumore del bordo).
+    final small = edgeCase(160, 120, 1);
+    expect(small.feetInZone, 2);
+    expect(small.landing, isFalse);
+    final enough = edgeCase(160, 120, 2);
+    expect(enough.feetInZone, 4);
+    expect(enough.landing, isTrue);
+  });
+
+  test('griglia del PC (320x240): stessa porzione di immagine, stessa decisione', () {
+    // Stessa scena con celle grandi la metà: le celle sono 4 volte tante, la soglia pure.
+    final small = edgeCase(320, 240, 2);
+    expect(small.feetInZone, 2 * 3); // 2 colonne x 3 righe di piedi (20 righe x 15%)
+    expect(small.landing, isFalse);
+    final enough = edgeCase(320, 240, 4);
+    expect(enough.feetInZone, 4 * 3);
+    expect(enough.landing, isTrue);
   });
 
   test('zona attiva ma telefono in movimento → rilevamento in pausa', () {
@@ -386,4 +423,3 @@ void main() {
     expect(logic.failedAttempts, 1);
   });
 }
-

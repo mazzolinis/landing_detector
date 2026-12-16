@@ -2,32 +2,27 @@
 """
 Estrai screenshot da un video a cadenza regolare.
 
-Uso:
-    python extract_screenshots.py <video> [--interval SECONDI] [--output CARTELLA]
-
-Esempi:
-    python extract_screenshots.py video.mp4
-    python extract_screenshots.py video.mp4 --interval 5
-    python extract_screenshots.py video.mp4 --interval 2.5 --output miei_screen
+Uso: si cambiano video, intervallo e cartella nelle righe di CONFIGURAZIONE qui sotto, poi
+    python3 tool/extract_frames.py        (dalla cartella landing_detector)
+Lo script non legge argomenti dalla riga di comando.
 """
 
 import cv2
 import os
-import argparse
 from pathlib import Path
 
 # ──────────────────────────────────────────
 #  CONFIGURAZIONE 
 # ──────────────────────────────────────────
-FILENAME  = "nove.mp4"                                                    # nome del video (relativo allo script)
-VIDEO_PATH = os.path.join(os.path.expanduser("~"), "Documents", "tchoukball landing project", "test_videos", FILENAME)                  # percorso al video
-INTERVAL   = 0.1                                                                          # secondi tra due screenshot e l'altro
-OUTPUT_DIR = os.path.join(os.path.expanduser("~"), "Documents", "tchoukball landing project", "train_photos")           # cartella di output (relativa allo script)
+FILENAME  = "TG_1.mp4"                                                    # nome del video (relativo allo script)
+VIDEO_PATH = os.path.join(os.path.expanduser("~"), "Documents", "tchoukball landing project", "train_photos", FILENAME)                  # percorso al video
+INTERVAL   = 0.1                                                          # secondi tra due screenshot e l'altro
+OUTPUT_DIR = os.path.join(os.path.expanduser("~"), "Documents", "tchoukball landing project", "train_photos", "TG_1")           # cartella di output (relativa allo script)
 # ──────────────────────────────────────────
  
 
 
-def extract_screenshots(video_path: str, interval: float = 1.0, output_dir: str = "screen"):
+def extract_frames(video_path: str, interval: float = 1.0, output_dir: str = "screen"):
     """
     Estrae screenshot da un video a intervalli regolari.
 
@@ -75,7 +70,8 @@ def extract_screenshots(video_path: str, interval: float = 1.0, output_dir: str 
         timestamp = frame_idx / fps
         minutes   = int(timestamp // 60)
         seconds   = timestamp % 60
-        filename  = out_dir / f"{FILENAME}{minutes:02d}m{seconds:06.3f}s.jpg"
+        # es. TG_1_00m04.000s.jpg: nome del video senza estensione, istante del frame, .jpg
+        filename  = out_dir / f"{Path(FILENAME).stem}_{minutes:02d}m{seconds:06.3f}s.jpg"
 
         cv2.imwrite(str(filename), frame, [cv2.IMWRITE_JPEG_QUALITY, 95])
         print(f"  ✓  {filename.name}  (frame {frame_idx}, t={timestamp:.2f}s)")
@@ -87,4 +83,4 @@ def extract_screenshots(video_path: str, interval: float = 1.0, output_dir: str 
 
 
 if __name__ == "__main__":
-    extract_screenshots(VIDEO_PATH, INTERVAL, OUTPUT_DIR)
+    extract_frames(VIDEO_PATH, INTERVAL, OUTPUT_DIR)

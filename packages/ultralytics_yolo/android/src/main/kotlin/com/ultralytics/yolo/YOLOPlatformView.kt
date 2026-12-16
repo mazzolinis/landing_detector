@@ -159,7 +159,8 @@ class YOLOPlatformView(
                 analysisHeight = (streamingConfigParam["analysisHeight"] as? Number)?.toInt(),
                 // [landing_detector]
                 maskClasses = (streamingConfigParam["maskClasses"] as? List<*>)?.filterIsInstance<String>()?.toSet(),
-                timingLogs = streamingConfigParam["timingLogs"] as? Boolean ?: false
+                timingLogs = streamingConfigParam["timingLogs"] as? Boolean ?: false,
+                remoteAddress = streamingConfigParam["remoteAddress"] as? String
             )
         } else {
             // Create default config when no streaming config is provided
@@ -458,7 +459,8 @@ class YOLOPlatformView(
                             analysisHeight = (configMap["analysisHeight"] as? Number)?.toInt(),
                             // [landing_detector]
                             maskClasses = (configMap["maskClasses"] as? List<*>)?.filterIsInstance<String>()?.toSet(),
-                            timingLogs = configMap["timingLogs"] as? Boolean ?: false
+                            timingLogs = configMap["timingLogs"] as? Boolean ?: false,
+                            remoteAddress = configMap["remoteAddress"] as? String
                         )
                         yoloView.setStreamConfig(streamConfig)
                         result.success(null)
@@ -468,6 +470,8 @@ class YOLOPlatformView(
                 }
                 // [landing_detector] Battery temperature and thermal state, for the app's periodic summary.
                 "getThermalInfo" -> result.success(thermalInfo())
+                // [landing_detector] Averages of the connection to the PC since the previous call (null = local network).
+                "getRemoteStats" -> result.success(yoloView.takeRemoteStats())
                 "setShowOverlays" -> {
                     val visible = call.argument<Boolean>("visible")
                     if (visible != null) {

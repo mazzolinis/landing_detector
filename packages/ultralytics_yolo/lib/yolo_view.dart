@@ -529,6 +529,8 @@ class _YOLOViewState extends State<YOLOView> {
       final maskClasses = widget.streamingConfig!.maskClasses;
       if (maskClasses != null) streamConfig['maskClasses'] = maskClasses;
       streamConfig['timingLogs'] = widget.streamingConfig!.timingLogs;
+      final remoteAddress = widget.streamingConfig!.remoteAddress;
+      if (remoteAddress != null) streamConfig['remoteAddress'] = remoteAddress;
 
       creationParams['streamingConfig'] = streamConfig;
     }

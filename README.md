@@ -110,6 +110,42 @@ Annotations: for `uno.mp4`, the file `data_logs/replay/uno_landing.txt`, one tim
 landing. The report lists detected landings with their delay, alarms on difficult moments and
 other false alarms.
 
+Options of the second step: `--dart-define=ZONE=frame` takes the zone from the network in every
+frame instead of a fixed zone (for videos filmed by hand with a moving camera); `VERBOSE=true` prints
+one line per frame. `replay_video.py` also accepts `.pt` models (run on the GPU) at any resolution,
+to compare the phone network with a larger one on the same videos.
+
+## Network on the PC (prototype)
+
+The phone can send the camera frames to a PC with an NVIDIA GPU, which runs a larger network and
+sends the detections back; zone, logic and alarm stay on the phone. Start the server (from the
+"tchoukball landing project" folder, venv active):
+
+```bash
+python landing_detector/server/landing_server.py --model models/landing_s_1280_v8.pt   # port 5005
+```
+
+then build the app with the PC address (for now a build option, not a setting):
+
+```bash
+flutter run --dart-define=PC_ADDRESS=192.168.1.20:5005          # Wi-Fi / hotspot (PC IP: hostname -I)
+adb reverse tcp:5005 tcp:5005                                    # or USB cable:
+flutter run --dart-define=PC_ADDRESS=127.0.0.1:5005
+```
+
+Frames are 1280x960 JPEG (quality 85, ~130 KB, ~35 Mbit/s at 30 frames/s), at most 2 waiting for an
+answer (1 at rest); each answer goes to the app as soon as it arrives. The
+phone logs averages every 10 s (`adb logcat -s LandingRemote`: answers/s, JPEG time and size,
+bandwidth, round trip, latency, PC times), the server prints its own. The same averages go into the
+app's session log (Test mode) as a `COLLEGAMENTO` line after each `RIEPILOGO`. Without the define the app
+uses the network on the phone as before.
+
+If no result arrives for 0.5 s during action (1.5 s at rest, 5 s after the start), in both modes the
+screen gets an orange border and the message "il PC non risponde" / "camera o rete ferme", and a
+warning sound (different from the landing alarm) repeats every 5 s; it ends by itself with the
+first new result. A calibration interrupted this way starts again from scratch when results come
+back (the gap does not count as a failed attempt). Log lines: `NESSUN RISULTATO`, `RISULTATI DI NUOVO`.
+
 ## Model
 
 The model file is **not included** in this repository. Export it from the trained

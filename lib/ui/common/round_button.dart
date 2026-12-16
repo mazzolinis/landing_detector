@@ -30,13 +30,14 @@ class RoundButton extends StatelessWidget {
 class MessageBox extends StatelessWidget {
   final String text;
   final bool small;
+  final Color color; // sfondo: nero semitrasparente, arancione per gli avvisi
 
-  const MessageBox(this.text, {super.key, this.small = false});
+  const MessageBox(this.text, {super.key, this.small = false, this.color = Colors.black54});
 
   @override
   Widget build(BuildContext context) => Container(
     padding: EdgeInsets.symmetric(horizontal: small ? 10 : 16, vertical: small ? 4 : 10),
-    decoration: BoxDecoration(color: Colors.black54, borderRadius: BorderRadius.circular(12)),
+    decoration: BoxDecoration(color: color, borderRadius: BorderRadius.circular(12)),
     child: Text(
       text,
       style: TextStyle(color: Colors.white, fontSize: small ? 13 : 17),

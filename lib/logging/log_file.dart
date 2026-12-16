@@ -60,7 +60,9 @@ class LogFile {
           'session_${now.year}${_two(now.month)}${_two(now.day)}_'
           '${_two(now.hour)}${_two(now.minute)}${_two(now.second)}.txt';
       openFile(File('${dir.path}/$name'));
-      debugPrint('SESSIONE $name | modello ${modelNameFor(settings.orientation)} | ${settings.describe()}');
+      debugPrint(
+        'SESSIONE $name | modello ${kUsePc ? 'sul PC $kPcAddress' : modelNameFor(settings.orientation)} | ${settings.describe()}',
+      );
     } catch (e) {
       debugPrint('Log su file non disponibile: $e');
     }

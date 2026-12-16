@@ -138,6 +138,11 @@ class YOLOStreamingConfig {
   /// Dart-side latency/parsing). Diagnostics only; off by default.
   final bool timingLogs;
 
+  /// [landing_detector] "host:port" of the PC server (pipeline P, Android only): the frames are
+  /// JPEG-encoded and analysed by the network on the PC instead of the phone (`RemotePredictor.kt`).
+  /// null = network on the phone (the local model stays loaded either way).
+  final String? remoteAddress;
+
   /// Creates a YOLOStreamingConfig with custom settings.
   ///
   /// This constructor allows full customization of streaming behavior.
@@ -158,6 +163,7 @@ class YOLOStreamingConfig {
     this.analysisResolution,
     this.maskClasses,
     this.timingLogs = false,
+    this.remoteAddress,
   });
 
   /// Creates a minimal configuration optimized for maximum performance.
@@ -187,7 +193,8 @@ class YOLOStreamingConfig {
       skipFrames = null,
       analysisResolution = null,
       maskClasses = null,
-      timingLogs = false;
+      timingLogs = false,
+      remoteAddress = null;
 
   /// Creates a custom configuration with specified parameters.
   ///
@@ -217,6 +224,7 @@ class YOLOStreamingConfig {
     this.analysisResolution,
     this.maskClasses,
     this.timingLogs = false,
+    this.remoteAddress,
   }) : includeDetections = includeDetections ?? true,
        includeClassifications = includeClassifications ?? true,
        includeProcessingTimeMs = includeProcessingTimeMs ?? true,
@@ -247,7 +255,8 @@ class YOLOStreamingConfig {
       skipFrames = null,
       analysisResolution = null,
       maskClasses = null,
-      timingLogs = false;
+      timingLogs = false,
+      remoteAddress = null;
 
   /// Creates a configuration with pose keypoints.
   ///
@@ -270,7 +279,8 @@ class YOLOStreamingConfig {
       skipFrames = null,
       analysisResolution = null,
       maskClasses = null,
-      timingLogs = false;
+      timingLogs = false,
+      remoteAddress = null;
 
   /// Creates a full configuration with all data included.
   ///
@@ -299,7 +309,8 @@ class YOLOStreamingConfig {
       skipFrames = null,
       analysisResolution = null,
       maskClasses = null,
-      timingLogs = false;
+      timingLogs = false,
+      remoteAddress = null;
 
   /// Creates a debug configuration with all data and images.
   ///
@@ -325,7 +336,8 @@ class YOLOStreamingConfig {
       skipFrames = null,
       analysisResolution = null,
       maskClasses = null,
-      timingLogs = false;
+      timingLogs = false,
+      remoteAddress = null;
 
   /// Creates a throttled configuration with specified FPS limit.
   ///
@@ -437,6 +449,7 @@ class YOLOStreamingConfig {
         'skipFrames: $skipFrames, '
         'analysisResolution: $analysisResolution, '
         'maskClasses: $maskClasses, '
-        'timingLogs: $timingLogs)';
+        'timingLogs: $timingLogs, '
+        'remoteAddress: $remoteAddress)';
   }
 }

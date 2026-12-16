@@ -70,6 +70,7 @@ flutter:
   # File "impacchettati" dentro l'app (come risorse compilate nell'eseguibile).
   assets:
     - assets/sounds/alarm.wav
+    - assets/sounds/warning.wav # avviso "nessun risultato" (PC che non risponde, camera ferma)
     # Cartella del modello: copiaci dentro landing.tflite (non è su git, è nel .gitignore).
     - assets/models/
 

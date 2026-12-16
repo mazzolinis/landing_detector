@@ -7,6 +7,8 @@
 // Opzioni (altri --dart-define=...):
 //   VERBOSE=true      una riga per ogni frame analizzato (come il log completo dell'app)
 //   PRECALIB=false    calibra la zona all'inizio del video come dal vivo (i primi 3 s non contano)
+//   ZONE=frame        zona presa dalla rete in OGNI frame, senza calibrazione: per i video con la
+//                     camera che si muove (ripresi a mano). Default ZONE=fixed (zona fissa, come l'app)
 //
 // Annotazioni: per il video "uno.mp4" si legge, nella stessa cartella del JSON, "uno_landing.txt".
 // Una riga per istante ("0:05.0" o "5.0"), "#" = commento:
@@ -16,6 +18,12 @@
 // La zona: la telecamera del video è ferma, quindi la zona si calibra prima sui primi 3 s e poi
 // il video si analizza dall'inizio con la zona già attiva (come nell'app, dove la zona si
 // conferma prima dell'azione). Senza questo i landing nei primi 3 s non potrebbero suonare.
+//
+// ZONE=frame: in ogni frame la zona è l'unione delle maschere di forbidden_area sopra kZoneMinConf.
+// Se in un frame la rete non vede la zona si tiene l'ultima vista per al massimo kFrameZoneHoldS,
+// poi la zona è vuota (nessun landing possibile). Solo per i test: nell'app la rete non modifica
+// mai la zona da sola. Gli errori sulla zona si sommano a quelli sui piedi (ognuna delle reti
+// confrontate trova la sua zona). PRECALIB qui non conta.
 //
 // È scritto come un "test" solo perché `flutter test` sa eseguire codice che usa Flutter senza
 // telefono. Senza REPLAY viene saltato. Altre differenze dall'app: la zona proposta è confermata
@@ -36,6 +44,11 @@ import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 const String kReplayPath = String.fromEnvironment('REPLAY');
 const bool kVerbose = bool.fromEnvironment('VERBOSE');
 const bool kPreCalibrate = bool.fromEnvironment('PRECALIB', defaultValue: true);
+const String kZoneMode = String.fromEnvironment('ZONE', defaultValue: 'fixed');
+bool get kZoneFromFrame => kZoneMode == 'frame';
+
+/// ZONE=frame: per quanto tenere l'ultima zona vista quando la rete non la vede in un frame.
+const double kFrameZoneHoldS = 0.5;
 
 /// Un allarme "corrisponde" a un istante annotato se arriva tra 0.5 s prima e 1.5 s dopo
 /// (l'annotazione a mano non è precisa e l'allarme arriva dopo qualche frame).
@@ -70,18 +83,43 @@ List<List<double>> decodeRle(String rle, int gw, int gh) {
 
 /// Un frame del JSON → rilevamenti nel formato del plugin.
 List<YOLOResult> parseFrame(Map<String, dynamic> f, int gw, int gh) => [
-      for (final d in f['d'] as List)
-        YOLOResult(
-          classIndex: 0,
-          className: d[0] as String,
-          confidence: (d[1] as num).toDouble(),
-          boundingBox: Rect.fromLTRB((d[2] as num).toDouble(), (d[3] as num).toDouble(),
-              (d[4] as num).toDouble(), (d[5] as num).toDouble()),
-          normalizedBox: Rect.fromLTRB((d[2] as num).toDouble(), (d[3] as num).toDouble(),
-              (d[4] as num).toDouble(), (d[5] as num).toDouble()),
-          mask: d[6] == null ? null : decodeRle(d[6] as String, gw, gh),
-        ),
-    ];
+  for (final d in f['d'] as List)
+    YOLOResult(
+      classIndex: 0,
+      className: d[0] as String,
+      confidence: (d[1] as num).toDouble(),
+      boundingBox: Rect.fromLTRB(
+        (d[2] as num).toDouble(),
+        (d[3] as num).toDouble(),
+        (d[4] as num).toDouble(),
+        (d[5] as num).toDouble(),
+      ),
+      normalizedBox: Rect.fromLTRB(
+        (d[2] as num).toDouble(),
+        (d[3] as num).toDouble(),
+        (d[4] as num).toDouble(),
+        (d[5] as num).toDouble(),
+      ),
+      mask: d[6] == null ? null : decodeRle(d[6] as String, gw, gh),
+    ),
+];
+
+/// ZONE=frame: zona del frame = unione delle maschere di forbidden_area sopra kZoneMinConf
+/// (stessa soglia della calibrazione dell'app). null se la rete non vede la zona.
+Uint8List? frameZone(List<YOLOResult> dets, int gw, int gh) {
+  Uint8List? cells;
+  for (final d in dets) {
+    final mask = d.mask;
+    if (d.className != 'forbidden_area' || d.confidence < kZoneMinConf || mask == null) continue;
+    cells ??= Uint8List(gw * gh); // "??=" assegna solo se è ancora null
+    for (var y = 0; y < gh; y++) {
+      for (var x = 0; x < gw; x++) {
+        if (mask[y][x] > 0) cells[y * gw + x] = 1;
+      }
+    }
+  }
+  return cells;
+}
 
 /// Annotazioni di un video: landing veri e punti difficili (righe con "?").
 ({List<double> landings, List<double> difficult})? readAnnotations(File f) {
@@ -100,7 +138,15 @@ List<YOLOResult> parseFrame(Map<String, dynamic> f, int gw, int gh) => [
 }
 
 /// Risultato di un video, per la tabella finale.
-typedef VideoResult = ({String name, int landings, int hits, int falseAlarms, int difficultAlarms, String note});
+typedef VideoResult = ({
+  String name,
+  String model,
+  int landings,
+  int hits,
+  int falseAlarms,
+  int difficultAlarms,
+  String note,
+});
 
 VideoResult replayFile(File json, void Function(String) log) {
   final data = jsonDecode(json.readAsStringSync()) as Map<String, dynamic>;
@@ -109,17 +155,21 @@ VideoResult replayFile(File json, void Function(String) log) {
   final frames = (data['frames'] as List).cast<Map<String, dynamic>>();
   final videoName = File(data['video'] as String).uri.pathSegments.last;
   final stem = videoName.contains('.') ? videoName.substring(0, videoName.lastIndexOf('.')) : videoName;
+  final modelFile = File(data['model'] as String).uri.pathSegments.last;
+  final model = modelFile.contains('.') ? modelFile.substring(0, modelFile.lastIndexOf('.')) : modelFile;
   final t0 = DateTime(2026, 1, 1, 12);
   DateTime at(double t) => t0.add(Duration(microseconds: (t * 1e6).round()));
 
   log('');
-  log('=== $videoName (${File(data['model'] as String).uri.pathSegments.last}) | griglia ${gw}x$gh | '
-      'video ${data['frame_size']} a ${(data['fps'] as num).toStringAsFixed(0)} fps | '
-      '${frames.length} frame, un\'analisi ogni ${(data['cycle_ms'] as num).toStringAsFixed(0)} ms');
+  log(
+    '=== $videoName ($modelFile) | zona ${kZoneFromFrame ? 'del frame' : 'fissa'} | griglia ${gw}x$gh | '
+    'video ${data['frame_size']} a ${(data['fps'] as num).toStringAsFixed(0)} fps | '
+    '${frames.length} frame, un\'analisi ogni ${(data['cycle_ms'] as num).toStringAsFixed(0)} ms',
+  );
 
   final logic = LandingLogic();
   var note = '';
-  if (kPreCalibrate) {
+  if (kPreCalibrate && !kZoneFromFrame) {
     // 1° passaggio: solo per calibrare la zona (la camera del video è ferma).
     final calib = LandingLogic();
     for (final f in frames) {
@@ -135,8 +185,10 @@ VideoResult replayFile(File json, void Function(String) log) {
         }
       }
       logic.setZone(cells, calib.gridW, calib.gridH);
-      log('zona calibrata in anticipo sui primi ${kCalibDuration.inSeconds} s: ${logic.zoneText}; '
-          'analisi dall\'inizio');
+      log(
+        'zona calibrata in anticipo sui primi ${kCalibDuration.inSeconds} s: ${logic.zoneText}; '
+        'analisi dall\'inizio',
+      );
     } else {
       note = 'zona non trovata';
       log('*** zona NON trovata nei primi frame (${calib.zoneText}): si calibra come dal vivo ***');
@@ -148,11 +200,29 @@ VideoResult replayFile(File json, void Function(String) log) {
   final alarms = <double>[];
   var windowStart = 0.0;
   var lastT = 0.0;
+  Uint8List? lastZone; // ZONE=frame: ultima zona vista e quando
+  var lastZoneT = 0.0;
+  var framesHeld = 0, framesNoZone = 0;
   for (final f in frames) {
     final t = (f['t'] as num).toDouble();
     lastT = t;
+    final dets = parseFrame(f, gw, gh);
+    if (kZoneFromFrame) {
+      final seen = frameZone(dets, gw, gh);
+      if (seen != null) {
+        lastZone = seen;
+        lastZoneT = t;
+      } else if (lastZone != null && t - lastZoneT <= kFrameZoneHoldS) {
+        framesHeld++;
+      } else {
+        lastZone = null;
+        framesNoZone++;
+      }
+      // setZone mette la zona attiva senza toccare il punteggio: la logica dei piedi è la solita.
+      logic.setZone(lastZone ?? Uint8List(gw * gh), gw, gh);
+    }
     final before = logic.zoneState;
-    final report = logic.process(parseFrame(f, gw, gh), now: at(t));
+    final report = logic.process(dets, now: at(t));
     summary.addFrame(report, gyro: 0, accel: 0);
     if (kVerbose) log('${fmt(t)} ${report.describe()}');
     if (logic.zoneState != before) log('${fmt(t)} *** ${logic.zoneText} ***');
@@ -169,21 +239,46 @@ VideoResult replayFile(File json, void Function(String) log) {
     }
     if (t - windowStart >= kSummaryPeriod.inMilliseconds / 1000) {
       final window = Duration(microseconds: ((t - windowStart) * 1e6).round());
-      log('RIEPILOGO ${summary.flush(window: window, uptime: Duration(seconds: t.round()))}');
+      log(
+        'RIEPILOGO ${summary.flush(
+          window: window,
+          uptime: Duration(seconds: t.round()),
+        )}',
+      );
       windowStart = t;
     }
   }
   if (lastT > windowStart) {
     final window = Duration(microseconds: ((lastT - windowStart) * 1e6).round());
-    log('RIEPILOGO ${summary.flush(window: window, uptime: Duration(seconds: lastT.round()))}');
+    log(
+      'RIEPILOGO ${summary.flush(
+        window: window,
+        uptime: Duration(seconds: lastT.round()),
+      )}',
+    );
   }
   log('FINE: ${fmt(lastT)} di video, ${alarms.length} allarmi ${alarms.map(fmt).join(', ')}');
+  if (kZoneFromFrame) {
+    log(
+      'zona del frame: non vista in ${framesHeld + framesNoZone}/${frames.length} frame '
+      '($framesHeld coperti dall\'ultima zona entro ${kFrameZoneHoldS}s, $framesNoZone senza zona)',
+    );
+    if (framesNoZone > 0) note = 'zona assente in $framesNoZone frame';
+  }
 
   // Confronto con le annotazioni.
   final ann = readAnnotations(File('${json.parent.path}/${stem}_landing.txt'));
   if (ann == null) {
     log('(nessun file ${stem}_landing.txt: niente confronto)');
-    return (name: stem, landings: -1, hits: 0, falseAlarms: alarms.length, difficultAlarms: 0, note: note);
+    return (
+      name: stem,
+      model: model,
+      landings: -1,
+      hits: 0,
+      falseAlarms: alarms.length,
+      difficultAlarms: 0,
+      note: note,
+    );
   }
   bool near(double a, double t) => a >= t - kHitBeforeS && a <= t + kHitAfterS;
   final used = <double>{};
@@ -215,6 +310,7 @@ VideoResult replayFile(File json, void Function(String) log) {
   }
   return (
     name: stem,
+    model: model,
     landings: ann.landings.length,
     hits: hits,
     falseAlarms: others.length,
@@ -227,9 +323,12 @@ void main() {
   test(
     'replay',
     () {
+      if (!['fixed', 'frame'].contains(kZoneMode)) {
+        fail('ZONE=$kZoneMode non valido: usare ZONE=fixed (default) o ZONE=frame');
+      }
       final target = FileSystemEntity.typeSync(kReplayPath) == FileSystemEntityType.directory
           ? (Directory(kReplayPath).listSync().whereType<File>().where((f) => f.path.endsWith('.json')).toList()
-            ..sort((a, b) => a.path.compareTo(b.path)))
+              ..sort((a, b) => a.path.compareTo(b.path)))
           : [File(kReplayPath)];
       final all = StringBuffer();
       final results = <VideoResult>[];
@@ -246,22 +345,31 @@ void main() {
         all.write(out);
       }
 
-      // Tabella finale.
-      final table = StringBuffer()
-        ..writeln('')
-        ..writeln('video          landing segnalati   falsi allarmi   allarmi su punti difficili')
-        ..writeln('-----------------------------------------------------------------------------');
-      var totL = 0, totH = 0, totF = 0, totD = 0;
-      for (final r in results) {
-        final landings = r.landings < 0 ? '(senza file)' : '${r.hits}/${r.landings}';
-        table.writeln('${r.name.padRight(14)} ${landings.padRight(19)} ${'${r.falseAlarms}'.padRight(15)} '
-            '${r.difficultAlarms}${r.note.isEmpty ? '' : '   (${r.note})'}');
-        if (r.landings > 0) totL += r.landings;
-        totH += r.hits;
-        totF += r.falseAlarms;
-        totD += r.difficultAlarms;
+      // Tabella finale: una sezione per rete (con più reti sugli stessi video si confrontano i
+      // totali, es. n640 del telefono contro s1280 del PC).
+      final table = StringBuffer()..writeln('');
+      final models = results.map((r) => r.model).toSet().toList()..sort();
+      for (final model in models) {
+        table
+          ..writeln('rete $model (zona ${kZoneFromFrame ? 'del frame' : 'fissa'})')
+          ..writeln('video          landing segnalati   falsi allarmi   allarmi su punti difficili')
+          ..writeln('-----------------------------------------------------------------------------');
+        var totL = 0, totH = 0, totF = 0, totD = 0;
+        for (final r in results.where((r) => r.model == model)) {
+          final landings = r.landings < 0 ? '(senza file)' : '${r.hits}/${r.landings}';
+          table.writeln(
+            '${r.name.padRight(14)} ${landings.padRight(19)} ${'${r.falseAlarms}'.padRight(15)} '
+            '${r.difficultAlarms}${r.note.isEmpty ? '' : '   (${r.note})'}',
+          );
+          if (r.landings > 0) totL += r.landings;
+          totH += r.hits;
+          totF += r.falseAlarms;
+          totD += r.difficultAlarms;
+        }
+        table
+          ..writeln('TOTALE         ${'$totH/$totL'.padRight(19)} ${'$totF'.padRight(15)} $totD')
+          ..writeln('');
       }
-      table.writeln('TOTALE         ${'$totH/$totL'.padRight(19)} ${'$totF'.padRight(15)} $totD');
       // ignore: avoid_print
       print(table);
       if (target.length > 1) {

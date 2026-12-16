@@ -3,6 +3,9 @@
          (Gradle unisce i manifest), qui lo ripetiamo per renderlo esplicito.
          Dichiararlo non basta: l'utente lo deve concedere a runtime (finestra di Android). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Rete sul PC (pipeline P): connessione TCP al server sul PC. Permesso "normale": Android lo
+         concede da solo all'installazione, senza finestra. (In debug c'è già, in release no.) -->
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <application
         android:label="landing_detector"

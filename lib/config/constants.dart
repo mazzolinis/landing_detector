@@ -49,6 +49,21 @@ String modelNameFor(OrientationChoice orientation) => switch (orientation) {
 /// Risoluzione dei frame passati alla rete: 4:3 come l'anteprima, lato lungo = imgsz.
 const Size kAnalysisResolution = Size(kModelSize * 1.0, kModelSize * 0.75);
 
+/// Rete sul PC (pipeline P, prototipo P1): indirizzo "host:porta" del server sul PC
+/// (landing_detector/server/landing_server.py), scelto alla COMPILAZIONE:
+///   flutter run --dart-define=PC_ADDRESS=192.168.1.20:5005        (Wi-Fi / hotspot)
+///   adb reverse tcp:5005 tcp:5005  e  --dart-define=PC_ADDRESS=127.0.0.1:5005   (cavo USB)
+/// Vuoto (default) = rete sul telefono, come sempre. Più avanti diventerà una scelta della
+/// schermata iniziale (P, passo 6). Il modello del telefono resta caricato anche in modalità PC.
+const String kPcAddress = String.fromEnvironment('PC_ADDRESS');
+const bool kUsePc = kPcAddress != '';
+
+/// Frame mandati al PC: 1280x960 (4:3), per la rete s a 1280 → griglia delle maschere 320x240.
+const Size kRemoteAnalysisResolution = Size(1280, 960);
+
+/// Risoluzione dei frame analizzati in questa sessione (telefono o PC).
+const Size kSessionAnalysisResolution = kUsePc ? kRemoteAnalysisResolution : kAnalysisResolution;
+
 /// Frequenza di analisi variabile (inferenze al secondo):
 /// - "riposo": nessun portatore di palla in vista → si analizza poco, il telefono si scalda meno;
 /// - "azione": c'è un portatore → si analizza il più spesso possibile, cioè SENZA limite
@@ -61,6 +76,21 @@ const int kIdleHz = 2;
 
 /// Quanto restare in modalità "azione" dopo l'ultimo portatore visto.
 const Duration kActiveHold = Duration(seconds: 2);
+
+/// Controllo dei risultati (ResultWatchdog): se per troppo tempo non arriva nessun risultato della
+/// rete (PC scollegato o che non risponde, camera ferma) si avvisa con un messaggio, un bordo
+/// arancione e un suono diverso da quello del landing: in partita il silenzio vorrebbe dire
+/// "nessun allarme" senza che nessuno se ne accorga.
+/// - in azione si analizzano ~25 frame/s: 0.5 s = ~12 frame persi (non 4–5: col Wi-Fi ci sono già
+///   buchi normali di 100–180 ms, e i risultati arrivano a Dart a gruppi);
+/// - a riposo (kIdleHz = 2/s) un risultato ogni ~0.5 s: 1.5 s = ~3 risultati persi;
+/// - all'avvio la camera e il collegamento al PC hanno bisogno di qualche secondo.
+const Duration kNoResultTimeoutActive = Duration(milliseconds: 500);
+const Duration kNoResultTimeoutIdle = Duration(milliseconds: 1500);
+const Duration kNoResultStartGrace = Duration(seconds: 5);
+
+/// Finché i risultati mancano, il suono di avviso si ripete ogni kNoResultSoundRepeat.
+const Duration kNoResultSoundRepeat = Duration(seconds: 5);
 
 // ============================================================================================
 // Logica del fallo (da tarare durante i test)
@@ -121,12 +151,22 @@ const double kStrongAccel = 3.0;
 /// dell'altezza del giocatore).
 const double kFeetFraction = 0.15;
 
-/// Perché il frame conti come landing, le celle dei piedi nella zona devono essere ALMENO
-/// kFeetMinCells (contro il rumore delle maschere) E almeno kFeetMinFraction del totale dei piedi.
+/// Lato lungo del frame di RIFERIMENTO per le soglie espresse in pixel: 640, il frame analizzato
+/// dalla rete del telefono. Una soglia in pixel vale per l'immagine riportata a 640 di lato lungo,
+/// quindi indica la stessa porzione d'immagine con qualunque rete e griglia delle maschere:
+///   n640 (telefono): griglia 160x120 → 1 cella = 4x4 pixel di riferimento;
+///   s1280 (PC):      griglia 320x240 → 1 cella = 2x2 pixel di riferimento.
+/// Così una sola taratura vale per le due modalità (pipeline P, passo 5).
+const double kRefFrameLongSide = 640;
+
+/// Perché il frame conti come landing, i piedi nella zona devono coprire ALMENO kFeetMinAreaPx
+/// pixel² del frame di riferimento (contro il rumore delle maschere) E almeno kFeetMinFraction
+/// del totale dei piedi. 48 px² = 3 celle 4x4 della griglia del telefono (la vecchia soglia
+/// kFeetMinCells = 3); sulla griglia 320x240 del PC diventano 12 celle. In celle: feetMinCells().
 /// La frazione è disattivata (0): a 0.3 scartava landing veri (piedi al 27–37%) e non distingueva
 /// i falsi (12–39%). Se un giocatore vicino, fermo appena DAVANTI alla zona, risultasse landing per
 /// le caviglie, conviene abbassare kFeetFraction (fascia dei piedi più sottile).
-const int kFeetMinCells = 3;
+const double kFeetMinAreaPx = 48;
 const double kFeetMinFraction = 0;
 
 /// Punteggio mobile: +1 per frame con landing, −1 senza (minimo 0, massimo kScoreMax).

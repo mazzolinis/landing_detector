@@ -22,7 +22,9 @@ import 'package:landing_detector/logging/log_summary.dart';
 import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
 import 'package:landing_detector/logic/motion_monitor.dart';
+import 'package:landing_detector/logic/result_watchdog.dart';
 import 'package:landing_detector/logic/zone_state.dart';
+import 'package:landing_detector/remote/remote_stats.dart';
 import 'package:landing_detector/settings/app_settings.dart';
 import 'package:landing_detector/ui/detection/grid_mapping.dart';
 
@@ -59,6 +61,18 @@ class DetectionController extends ChangeNotifier {
   // --- Allarme visivo ---
   bool alarmFlash = false; // bordo rosso acceso (lampeggia per qualche istante dopo un allarme)
   Timer? _alarmFlashTimer;
+
+  // --- Controllo dei risultati (PC che non risponde, camera ferma) ---
+  final ResultWatchdog _watchdog = ResultWatchdog(DateTime.now());
+  Timer? _watchdogTimer;
+  DateTime _lastWarningSound = DateTime(2000);
+  final AudioPlayer _warnPlayer = AudioPlayer(); // separato: l'avviso non interrompe un allarme
+
+  /// true mentre non arrivano risultati della rete: la schermata mostra l'avviso.
+  bool get noResults => _watchdog.missing;
+
+  /// Perché mancano i risultati, per il messaggio e il log.
+  String get noResultsReason => kUsePc ? 'il PC non risponde' : 'camera o rete ferme';
 
   // --- Misura del ritmo reale di analisi ---
   DateTime? _lastResultAt;
@@ -99,6 +113,7 @@ class DetectionController extends ChangeNotifier {
 
     _startSensors();
     _startSummary();
+    _startWatchdog();
 
     // Ci avvisa quando l'app esce dallo schermo e quando ci torna. onHide/onShow = app davvero non
     // visibile (Home, altra app, blocco schermo). La tendina delle notifiche o una finestra di
@@ -126,6 +141,7 @@ class DetectionController extends ChangeNotifier {
     debugPrint('*** APP IN BACKGROUND: sensori fermi ***');
     _stopSensors();
     _stopSummary();
+    _stopWatchdog();
   }
 
   /// App di nuovo visibile. In background Android può non consegnare i dati dei sensori, quindi non
@@ -138,6 +154,7 @@ class DetectionController extends ChangeNotifier {
     debugPrint('*** RITORNO DAL BACKGROUND: ricalibrazione ***');
     _startSensors();
     _startSummary();
+    _startWatchdog();
     _update(() => logic.startCalibration());
     _syncStreamingConfig();
   }
@@ -161,11 +178,45 @@ class DetectionController extends ChangeNotifier {
     final info = await yolo.getThermalInfo();
     final thermal = describeThermal(info);
     debugPrint('RIEPILOGO $text | zona ${logic.zoneState.name} | $thermal');
+    // Rete sul PC: una riga con le medie del collegamento (JPEG, banda, andata-ritorno, tempi del PC).
+    if (kUsePc) debugPrint('COLLEGAMENTO ${describeRemote(await yolo.getRemoteStats())}');
     if (!_disposed) {
       _update(() {
         thermalText = thermal;
         thermalInfo = info;
       });
+    }
+  }
+
+  /// Il controllo dei risultati riparte da zero (con l'attesa iniziale: camera e collegamento al PC
+  /// hanno bisogno di qualche secondo) e guarda ogni 100 ms se i risultati arrivano.
+  void _startWatchdog() {
+    _watchdog.restart(DateTime.now());
+    _watchdogTimer ??= Timer.periodic(const Duration(milliseconds: 100), (_) => _checkResults());
+  }
+
+  /// Fermo voluto (background, analisi ferma): niente controllo e niente avviso in corso.
+  void _stopWatchdog() {
+    _watchdogTimer?.cancel();
+    _watchdogTimer = null;
+    _watchdog.restart(DateTime.now());
+    _notify();
+  }
+
+  /// Chiamata dal timer: avviso quando i risultati smettono di arrivare, suono ripetuto finché
+  /// mancano. La fine dell'avviso la decide onResult (arriva di nuovo un risultato).
+  void _checkResults() {
+    if (_disposed) return;
+    final now = DateTime.now();
+    if (_watchdog.check(now, active: _activeMode)) {
+      final s = _watchdog.silence(now).inMilliseconds / 1000;
+      debugPrint('*** NESSUN RISULTATO da ${s.toStringAsFixed(1)} s ($noResultsReason): RILEVAMENTO FERMO ***');
+      _lastWarningSound = now;
+      unawaited(_playWarning());
+      _notify();
+    } else if (_watchdog.missing && now.difference(_lastWarningSound) >= kNoResultSoundRepeat) {
+      _lastWarningSound = now;
+      unawaited(_playWarning());
     }
   }
 
@@ -202,6 +253,7 @@ class DetectionController extends ChangeNotifier {
     yolo.pause();
     _stopSensors();
     _stopSummary();
+    _stopWatchdog();
     WakelockPlus.disable(); // lo schermo può spegnersi da solo
   }
 
@@ -210,6 +262,7 @@ class DetectionController extends ChangeNotifier {
     WakelockPlus.enable();
     _startSensors();
     _startSummary();
+    _startWatchdog();
     yolo.resume();
   }
 
@@ -273,8 +326,8 @@ class DetectionController extends ChangeNotifier {
   void startDrawing({required bool portrait}) {
     if (logic.zoneState == ZoneState.gaveUp) _wakeUp(); // per disegnare serve vedere il campo
     // Griglia se non se ne conosce ancora una: frame 4:3, una cella ogni 4 pixel del frame
-    // (160x120 in orizzontale, 120x160 in verticale con imgsz 640).
-    final long = kAnalysisResolution.width ~/ 4, short = kAnalysisResolution.height ~/ 4;
+    // (160x120 in orizzontale, 120x160 in verticale con imgsz 640; 320x240 con la rete sul PC).
+    final long = kSessionAnalysisResolution.width ~/ 4, short = kSessionAnalysisResolution.height ~/ 4;
     _update(() {
       logic.startEditing(fallbackW: portrait ? short : long, fallbackH: portrait ? long : short);
       tool = logic.displayZoneCells == 0 ? BrushTool.trace : BrushTool.add;
@@ -352,6 +405,17 @@ class DetectionController extends ChangeNotifier {
     _measureRate();
 
     final now = DateTime.now();
+    // Fine di un buco senza risultati. Se si stava calibrando, la calibrazione riparte da capo: il
+    // buco non deve contare come tentativo fallito né consumare il tempo massimo.
+    final gap = _watchdog.resultArrived(now);
+    if (gap != null) {
+      final restart = logic.zoneState == ZoneState.calibrating;
+      debugPrint(
+        '*** RISULTATI DI NUOVO dopo ${(gap.inMilliseconds / 1000).toStringAsFixed(1)} s senza'
+        '${restart ? ' (calibrazione ripartita da capo)' : ''} ***',
+      );
+      if (restart) logic.startCalibration();
+    }
     final still = _motion.isStill(now);
     final peaks = _motion.takePeaks();
     final gyroAngle = _motion.windowAngleDeg;
@@ -517,17 +581,30 @@ class DetectionController extends ChangeNotifier {
     _notify(); // aggiorna i contatori a schermo
   }
 
+  /// Suono di avviso "nessun risultato" (diverso dall'allarme del landing).
+  Future<void> _playWarning() async {
+    try {
+      await _warnPlayer.stop();
+      if (_disposed) return;
+      await _warnPlayer.play(AssetSource('sounds/warning.wav'));
+    } catch (e) {
+      debugPrint('*** ERRORE AUDIO: avviso non suonato: $e ***');
+    }
+  }
+
   /// Rilascia timer, sensori, ascoltatore del ciclo di vita, schermo acceso e audio.
   /// Come un distruttore C++, ma va chiamato a mano (lo fa la schermata quando si chiude).
   @override
   void dispose() {
     _disposed = true;
     _alarmFlashTimer?.cancel();
+    _watchdogTimer?.cancel();
     _lifecycle?.dispose();
     _stopSummary();
     _stopSensors();
     WakelockPlus.disable();
     _player.dispose();
+    _warnPlayer.dispose();
     super.dispose();
   }
 }
