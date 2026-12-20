@@ -3,6 +3,7 @@
 import 'dart:typed_data'; // Uint8List/Uint16List: array contigui, come std::vector<uint8_t>
 
 import 'package:landing_detector/config/constants.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 
 /// Raccoglie le maschere di forbidden_area durante la calibrazione e ne calcola la mediana
 /// cella per cella.
@@ -32,17 +33,15 @@ class ZoneCalibrator {
   }
 
   /// Aggiunge un frame. [zoneMasks] = maschere di forbidden_area di questo frame (anche più di una).
-  void addFrame(List<List<List<double>>> zoneMasks) {
+  void addFrame(List<MaskGrid> zoneMasks) {
     framesSeen++;
     if (zoneMasks.isEmpty || _w == 0) return;
     // Unione delle zone del frame: una cella vota una sola volta anche se è in due maschere.
     final inside = Uint8List(_w * _h);
     for (final mask in zoneMasks) {
-      if (mask.length != _h || mask[0].length != _w) continue; // griglia diversa: ignora
-      for (var y = 0; y < _h; y++) {
-        for (var x = 0; x < _w; x++) {
-          if (mask[y][x] > 0) inside[y * _w + x] = 1;
-        }
+      if (mask.h != _h || mask.w != _w) continue; // griglia diversa: ignora
+      for (var i = 0; i < inside.length; i++) {
+        if (mask.cells[i] != 0) inside[i] = 1; // stessa griglia: stesso indice y * w + x
       }
     }
     for (var i = 0; i < inside.length; i++) {

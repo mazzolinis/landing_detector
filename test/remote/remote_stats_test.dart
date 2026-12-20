@@ -32,6 +32,48 @@ void main() {
     expect(text, contains('andata-ritorno 55.0 ms (max 80)'));
     expect(text, contains('sul PC: decod 3.0 rete 25.0 post 1.0 ms'));
     expect(text, isNot(contains('saltati')));
+    expect(text, isNot(contains('andata ')), reason: 'server senza tempi: niente andata e ritorno separati');
+    expect(text, endsWith('Wi-Fi non collegato a un router (senza bassa latenza)'));
+  });
+
+  test('Wi-Fi, andata e ritorno, frame lenti', () {
+    final text = describeRemote({
+      'connected': true,
+      'address': '192.168.1.20:5005',
+      'answersPerS': 13.0,
+      'outMs': 30.04,
+      'outMaxMs': 980.4,
+      'backMs': 8.0,
+      'backMaxMs': 12.0,
+      'wifiRssi': -58,
+      'wifiLinkMbps': 866,
+      'wifiTxMbps': 780,
+      'wifiRxMbps': 866,
+      'wifiMhz': 5180,
+      'wifiLock': true,
+      'slow': 2,
+      'slowWorstMs': 1032.2,
+      'slowOutMs': 990.0,
+      'slowPcMs': 30.4,
+      'slowBackMs': 11.8,
+    });
+    expect(text, contains('andata-ritorno 0.0 ms (max 0) | andata 30.0 ms (max 980), ritorno 8.0 ms (max 12) |'));
+    expect(text, contains('Wi-Fi -58 dBm, 5 GHz, invio 780 / ricezione 866 Mbit/s, bassa latenza'));
+    expect(text, endsWith('2 LENTI (> 300 ms), il peggiore 1032 ms = andata 990 + PC 30 + ritorno 12 ms'));
+  });
+
+  test('Wi-Fi a 2.4 GHz senza velocità separate, lento senza tempi del server', () {
+    final text = describeRemote({
+      'connected': true,
+      'wifiRssi': -72,
+      'wifiLinkMbps': 72,
+      'wifiMhz': 2437,
+      'wifiLock': false,
+      'slow': 1,
+      'slowWorstMs': 450.0,
+    });
+    expect(text, contains('Wi-Fi -72 dBm, 2.4 GHz, 72 Mbit/s, senza bassa latenza'));
+    expect(text, endsWith('1 LENTI (> 300 ms), il peggiore 450 ms'));
   });
 
   test('scollegato, con disconnessioni e chiavi mancanti', () {

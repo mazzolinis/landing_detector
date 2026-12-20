@@ -62,6 +62,18 @@ class YOLOResult {
   /// Each inner list represents a row of mask values.
   final List<List<double>>? mask;
 
+  /// [landing_detector] The segmentation mask as bytes, sent by the camera
+  /// stream instead of [mask]: [maskWidth] x [maskHeight] cells row by row
+  /// (cell (x, y) at index y * maskWidth + x), 1 = inside the object, 0 =
+  /// outside. null = no mask (e.g. a class not in maskClasses).
+  final Uint8List? maskBytes;
+
+  /// [landing_detector] Width of [maskBytes] in cells (0 without a mask).
+  final int maskWidth;
+
+  /// [landing_detector] Height of [maskBytes] in cells (0 without a mask).
+  final int maskHeight;
+
   /// The detected keypoints for pose estimation tasks.
   ///
   /// Only available when using pose models (YOLOTask.pose).
@@ -97,6 +109,9 @@ class YOLOResult {
     required this.boundingBox,
     required this.normalizedBox,
     this.mask,
+    this.maskBytes,
+    this.maskWidth = 0,
+    this.maskHeight = 0,
     this.keypoints,
     this.keypointConfidences,
     this.angle,
@@ -140,6 +155,10 @@ class YOLOResult {
       mask = MapConverter.convertMaskData(maskData);
     }
 
+    // [landing_detector] Mask as bytes (Uint8List from the Flutter codec, no copy).
+    final rawBytes = map['maskBytes'];
+    final maskBytes = rawBytes is Uint8List ? rawBytes : null;
+
     List<Keypoint>? keypoints;
     List<double>? keypointConfidences;
     if (map.containsKey('keypoints') && map['keypoints'] != null) {
@@ -160,6 +179,13 @@ class YOLOResult {
       boundingBox: boundingBox,
       normalizedBox: normalizedBox,
       mask: mask,
+      maskBytes: maskBytes,
+      maskWidth: maskBytes == null
+          ? 0
+          : MapConverter.safeGetInt(map, 'maskWidth'),
+      maskHeight: maskBytes == null
+          ? 0
+          : MapConverter.safeGetInt(map, 'maskHeight'),
       keypoints: keypoints,
       keypointConfidences: keypointConfidences,
       angle: angle,
@@ -203,6 +229,12 @@ class YOLOResult {
 
     if (mask != null) {
       map['mask'] = mask;
+    }
+
+    if (maskBytes != null) {
+      map['maskBytes'] = maskBytes;
+      map['maskWidth'] = maskWidth;
+      map['maskHeight'] = maskHeight;
     }
 
     if (keypoints != null && keypointConfidences != null) {

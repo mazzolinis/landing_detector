@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:landing_detector/ui/detection/grid_mapping.dart';
 
@@ -40,12 +41,12 @@ class LogicOverlayPainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
     final editing = logic.zoneState == ZoneState.editing;
-    final mask = editing ? null : report?.carrier?.mask; // durante il disegno niente portatore
-    final hasMask = mask != null && mask.isNotEmpty && mask[0].isNotEmpty;
+    final carrier = editing ? null : report?.carrier; // durante il disegno niente portatore
+    final mask = carrier == null ? null : MaskGrid.of(carrier);
 
     // Dimensioni della griglia: dalla maschera del portatore o, se manca, da quella della zona.
-    final gw = hasMask ? mask[0].length : logic.gridW;
-    final gh = hasMask ? mask.length : logic.gridH;
+    final gw = mask?.w ?? logic.gridW;
+    final gh = mask?.h ?? logic.gridH;
     if (gw == 0 || gh == 0) return;
 
     final map = GridMapping.fit(size, gw, gh);
@@ -98,15 +99,14 @@ class LogicOverlayPainter extends CustomPainter {
     }
 
     // 2. Portatore: corpo bianco; se è a terra, fascia dei piedi rossa (nella zona) o azzurra.
-    if (!hasMask) return;
+    if (mask == null) return;
     final feetTop = report!.feetTop;
     for (var y = 0; y < gh; y++) {
-      final row = mask[y];
       if (feetTop < 0 || y < feetTop) {
-        drawRuns(y, (x) => row[x] > 0, _bodyPaint);
+        drawRuns(y, (x) => mask.at(x, y), _bodyPaint);
       } else {
-        drawRuns(y, (x) => row[x] > 0 && logic.isZoneCell(x, y), _feetInPaint);
-        drawRuns(y, (x) => row[x] > 0 && !logic.isZoneCell(x, y), _feetOutPaint);
+        drawRuns(y, (x) => mask.at(x, y) && logic.isZoneCell(x, y), _feetInPaint);
+        drawRuns(y, (x) => mask.at(x, y) && !logic.isZoneCell(x, y), _feetOutPaint);
       }
     }
   }

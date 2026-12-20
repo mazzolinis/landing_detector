@@ -23,12 +23,17 @@ void main() {
     expect(text, contains('totale 42 ms (max 43)'));
     expect(text, contains('ground 4, jump 0, nessuno 0 | landing 4, allarmi 1'));
     expect(text, contains('gyro max 0.03'));
-    expect(summary.flush(window: const Duration(seconds: 2), uptime: Duration.zero), contains('0 frame (0.0/s) | tempi -'));
+    expect(
+      summary.flush(window: const Duration(seconds: 2), uptime: Duration.zero),
+      contains('0 frame (0.0/s) | tempi -'),
+    );
   });
 
   test('stato termico: testo leggibile anche con dati mancanti', () {
-    expect(describeThermal({'batteryC': 34.25, 'thermalStatus': 1, 'thermalHeadroom': 0.7}),
-        'batteria 34.3 °C, termico 1 (leggero), margine 0.70');
+    expect(
+      describeThermal({'batteryC': 34.25, 'thermalStatus': 1, 'thermalHeadroom': 0.7}),
+      'batteria 34.3 °C, termico 1 (leggero), margine 0.70',
+    );
     expect(describeThermal({'batteryC': 30.0}), 'batteria 30.0 °C');
     expect(describeThermal(null), 'temperatura n/d');
   });

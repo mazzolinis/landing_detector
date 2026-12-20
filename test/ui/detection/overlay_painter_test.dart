@@ -21,7 +21,7 @@ void main() {
     final proposalReport = calibrate(proposal, (_) => [zone, groundInZone]).last;
     final active = activeLogic();
     final activeReport = active.process([groundInZone]);
-    final rotated = det('carrier_ground', 0.5, [for (var y = 0; y < 30; y++) List.filled(15, 1.0)]);
+    final rotated = det('carrier_ground', 0.5, rectMask(0, 0, 14, 29, gw: 15, gh: 30));
 
     final cases = [
       (calibrating, calibReport),
@@ -32,8 +32,11 @@ void main() {
       (activeLogic()..startEditing(fallbackW: w, fallbackH: h), activeReport), // disegno
     ];
     for (final (logic, report) in cases) {
-      LogicOverlayPainter(logic, report, stroke: const [Offset(1, 1), Offset(5, 3), Offset(2, 8)])
-          .paint(Canvas(PictureRecorder()), const Size(400, 800));
+      LogicOverlayPainter(
+        logic,
+        report,
+        stroke: const [Offset(1, 1), Offset(5, 3), Offset(2, 8)],
+      ).paint(Canvas(PictureRecorder()), const Size(400, 800));
     }
   });
 }

@@ -177,7 +177,7 @@ void main() {
 
   test('griglia diversa (telefono ruotato) a zona attiva → ricalibrazione', () {
     final logic = activeLogic();
-    final rotated = det('carrier_ground', 0.5, [for (var y = 0; y < 30; y++) List.filled(15, 1.0)]);
+    final rotated = det('carrier_ground', 0.5, rectMask(0, 0, 14, 29, gw: 15, gh: 30));
     logic.process([rotated]);
     expect(logic.zoneState, ZoneState.calibrating);
   });
@@ -327,6 +327,19 @@ void main() {
     expect(r.landing, isFalse);
   });
 
+  test('gioco in vista (ritmo massimo): portatore o palla, anche durante un passaggio', () {
+    FrameReport one(String cls, double conf) => activeLogic().process([det(cls, conf, rectMask(8, 5, 11, 14))]);
+    expect(one('carrier_jump', 0.6).playInSight, isTrue);
+    expect(activeLogic().process([]).playInSight, isFalse);
+    // Passaggio: palla in volo, nessun portatore → si resta in azione, ma non è un landing.
+    final pass = one('ball', kBallMinConf);
+    expect(pass.carrier, isNull);
+    expect(pass.playInSight, isTrue);
+    expect(pass.landing, isFalse);
+    expect(one('ball', kBallMinConf - 0.01).playInSight, isFalse);
+    expect(one('forbidden_area', 0.9).playInSight, isFalse);
+  });
+
   test('ricalibrazione quando la camera è stata spostata (moved)', () {
     final logic = activeLogic();
     logic.process([groundInZone], moved: true);
@@ -392,7 +405,7 @@ void main() {
     logic.startEditing(fallbackW: w, fallbackH: h);
     logic.process([groundInZone], moved: true);
     expect(logic.zoneState, ZoneState.editing);
-    final rotated = det('carrier_ground', 0.5, [for (var y = 0; y < 30; y++) List.filled(15, 1.0)]);
+    final rotated = det('carrier_ground', 0.5, rectMask(0, 0, 14, 29, gw: 15, gh: 30));
     logic.process([rotated]);
     expect(logic.zoneState, ZoneState.calibrating);
   });

@@ -176,6 +176,8 @@ class Segmenter(
             maskDetections.add(detection)
         }
 
+        // [landing_detector] byteMasks: the individual masks as bytes on the cropped mask grid.
+        val byteList = if (byteMasks && includeRawMaskData) mutableListOf<ByteArray>() else null
         val (combinedMask, probMasks) = generateCombinedMaskImage(
             detections = maskDetections,
             protoFlat = maskFlat,
@@ -183,9 +185,15 @@ class Segmenter(
             maskH = maskH,
             origWidth = origWidth,
             origHeight = origHeight,
-            returnIndividualMasks = includeRawMaskData
+            returnIndividualMasks = includeRawMaskData && byteList == null,
+            byteMasksOut = byteList
         )
-        val masks = Masks(probMasks ?: emptyList(), combinedMask)
+        val masks = if (byteList != null) {
+            val grid = modelMaskCropRect(maskW, maskH, origWidth, origHeight) ?: Rect(0, 0, maskW, maskH)
+            Masks(emptyList(), combinedMask, byteList, grid.width(), grid.height())
+        } else {
+            Masks(probMasks ?: emptyList(), combinedMask)
+        }
         val timing = finishTiming(preEnd, inferEnd)
         return YOLOResult(
             origShape = com.ultralytics.yolo.Size(origWidth, origHeight),
@@ -335,7 +343,8 @@ class Segmenter(
         origWidth: Int,
         origHeight: Int,
         threshold: Float = 0.0f,
-        returnIndividualMasks: Boolean = false
+        returnIndividualMasks: Boolean = false,
+        byteMasksOut: MutableList<ByteArray>? = null // [landing_detector] filled with one byte mask per detection
     ): Pair<Bitmap?, List<List<List<Float>>>?> {
         if (detections.isEmpty()) return Pair(null, null)
         if (maskW <= 0 || maskH <= 0 || maskC <= 0) return Pair(null, null)
@@ -358,6 +367,7 @@ class Segmenter(
             val wanted = maskClasses
             if (wanted != null && labelName(det.cls) !in wanted) {
                 probabilityMasks?.add(emptyList())
+                byteMasksOut?.add(ByteArray(0))
                 return@forEach
             }
             val color = classColor(det.cls, colors)
@@ -366,6 +376,9 @@ class Segmenter(
             } else {
                 null
             }
+            // [landing_detector] Same mask as bytes: cell (x, y) of the cropped grid → index y * width + x.
+            val contentW = contentRect.width()
+            val instanceBytes = if (byteMasksOut != null) ByteArray(contentW * contentRect.height()) else null
             val maskBox = maskBoxForDetection(det.box, maskW, maskH)
             val outputBox =
                 if (maskBox.left < maskBox.right && maskBox.top < maskBox.bottom) {
@@ -386,6 +399,7 @@ class Segmenter(
                 instanceMask?.let { mask ->
                     probabilityMasks?.add(mask.map { it.toList() })
                 }
+                instanceBytes?.let { byteMasksOut?.add(it) } // [landing_detector]
                 return@forEach
             }
             // proto flat layout: NHWC -> protoFlat[(y*maskW + x)*maskC + c]; NCHW -> protoFlat[c*planeSize + y*maskW + x].
@@ -398,6 +412,7 @@ class Segmenter(
                 instanceMask?.let { mask ->
                     probabilityMasks?.add(mask.map { it.toList() })
                 }
+                instanceBytes?.let { byteMasksOut?.add(it) } // [landing_detector]
                 return@forEach
             }
             if (protoNchw) {
@@ -422,13 +437,15 @@ class Segmenter(
                         }
                     }
                 }
-                if (instanceMask != null) {
+                if (instanceMask != null || instanceBytes != null) { // [landing_detector] also bytes
                     for (y in outputBox.top until outputBox.bottom) {
                         val rowBase = y * maskW
+                        val byteRow = (y - contentRect.top) * contentW - contentRect.left
                         for (x in outputBox.left until outputBox.right) {
                             val v = acc[rowBase + x]
                             if (v > threshold) {
-                                instanceMask.get(y - contentRect.top)?.set(x - contentRect.left, v)
+                                instanceMask?.get(y - contentRect.top)?.set(x - contentRect.left, v)
+                                instanceBytes?.set(byteRow + x, 1)
                             }
                         }
                     }
@@ -465,6 +482,7 @@ class Segmenter(
                         acc[pix] = v
                         if (v > threshold) {
                             instanceMask?.get(y - contentRect.top)?.set(x - contentRect.left, v)
+                            instanceBytes?.set((y - contentRect.top) * contentW + x - contentRect.left, 1) // [landing_detector]
                         }
                     }
                 }
@@ -488,6 +506,7 @@ class Segmenter(
             instanceMask?.let { mask ->
                 probabilityMasks?.add(mask.map { it.toList() })
             }
+            instanceBytes?.let { byteMasksOut?.add(it) } // [landing_detector]
         }
         if (!paintOverlay) return Pair(null, probabilityMasks) // [landing_detector]
         val bmp = Bitmap.createBitmap(targetWidth, targetHeight, Bitmap.Config.ARGB_8888)

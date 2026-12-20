@@ -3,7 +3,12 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
   
   <uses-permission android:name="android.permission.CAMERA" />
-  
+  <!-- [landing_detector] Network on the PC (RemotePredictor): WAKE_LOCK for the low-latency WifiLock,
+       ACCESS_WIFI_STATE to read signal, speed and band of the Wi-Fi link. Both "normal" permissions:
+       granted at install time, no dialog. -->
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+
   <uses-feature
       android:name="android.hardware.camera"
       android:required="false" />

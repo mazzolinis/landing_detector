@@ -13,6 +13,7 @@ import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
 import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logic/frame_report.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/zone_calibrator.dart';
 import 'package:landing_detector/logic/zone_grid.dart';
 import 'package:landing_detector/logic/zone_state.dart';
@@ -235,10 +236,14 @@ class LandingLogic {
       }
     }
 
+    // La palla non entra nella decisione del fallo: dice solo che c'è gioco (ritmo di analisi).
+    final ballSeen = results.any((r) => r.className == 'ball' && r.confidence >= kBallMinConf);
+
     // 2. Zona proibita.
     final zoneMasks = [
       for (final r in results)
-        if (r.className == 'forbidden_area' && r.confidence >= kZoneMinConf && _hasMask(r)) r.mask!,
+        // "?" davanti: l'elemento si aggiunge solo se non è null (rilevamento senza maschera).
+        if (r.className == 'forbidden_area' && r.confidence >= kZoneMinConf) ?MaskGrid.of(r),
     ];
     final grid = _gridOf(results); // griglia delle maschere di questo frame (null se nessuna)
 
@@ -318,7 +323,7 @@ class LandingLogic {
     var feetCells = 0;
     var feetInZone = 0;
     var feetTop = -1;
-    final carrierMask = carrier?.mask;
+    final carrierMask = carrier == null ? null : MaskGrid.of(carrier);
     if (_state == ZoneState.active &&
         still &&
         carrier != null &&
@@ -341,6 +346,7 @@ class LandingLogic {
 
     return FrameReport(
       carrier: carrier,
+      ballSeen: ballSeen,
       feetCells: feetCells,
       feetInZone: feetInZone,
       feetTop: feetTop,
@@ -354,27 +360,25 @@ class LandingLogic {
     );
   }
 
-  bool _hasMask(YOLOResult r) => r.mask != null && r.mask!.isNotEmpty && r.mask![0].isNotEmpty;
-
   /// (larghezza, altezza) della griglia delle maschere del frame: tutte le maschere di un
   /// frame hanno la stessa griglia, basta la prima.
   (int, int)? _gridOf(List<YOLOResult> results) {
     for (final r in results) {
-      if (_hasMask(r)) return (r.mask![0].length, r.mask!.length);
+      if (MaskGrid.of(r) case final m?) return (m.w, m.h);
     }
     return null;
   }
 
-  bool _isSameGrid(List<List<double>> mask) => mask.length == _gridH && mask[0].length == _gridW;
+  bool _isSameGrid(MaskGrid mask) => mask.h == _gridH && mask.w == _gridW;
 
   /// Conta le celle dei "piedi" (fascia più bassa della maschera del portatore) e quante
   /// di queste sono nella zona attiva. Restituisce (celle piedi, celle nella zona, prima riga).
-  (int, int, int) _countFeetInZone(List<List<double>> mask) {
+  (int, int, int) _countFeetInZone(MaskGrid mask) {
     // Riga più alta e più bassa occupate dal giocatore.
     var top = -1;
     var bottom = -1;
     for (var y = 0; y < _gridH; y++) {
-      if (mask[y].any((v) => v > 0)) {
+      if (mask.rowHasAny(y)) {
         if (top < 0) top = y;
         bottom = y;
       }
@@ -389,7 +393,7 @@ class LandingLogic {
     var inZone = 0;
     for (var y = feetTop; y <= bottom; y++) {
       for (var x = 0; x < _gridW; x++) {
-        if (mask[y][x] > 0) {
+        if (mask.at(x, y)) {
           feet++;
           if (isZoneCell(x, y)) inZone++;
         }

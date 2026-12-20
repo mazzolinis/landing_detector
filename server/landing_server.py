@@ -18,11 +18,14 @@ Protocollo (interi big-endian; dettagli anche in RemotePredictor.kt, lato telefo
   telefono → PC, un messaggio per frame:
     "LDF1" | u32 lunghezza intestazione | u32 lunghezza JPEG | intestazione JSON | JPEG
     intestazione: {"id", "t" (istante di cattura, ns), "rot" (gradi in senso orario per
-                   raddrizzare il JPEG), "masks" (classi di cui servono le maschere, "*" = tutte)}
+                   raddrizzare il JPEG), "masks" (classi di cui servono le maschere, "*" = tutte),
+                   "act" (true in azione, false a riposo)}
   PC → telefono, una risposta per ogni frame, nello stesso ordine:
     "LDR1" | u32 lunghezza intestazione | u32 lunghezza maschere | intestazione JSON | maschere
     intestazione: {"id", "skipped", "w", "h" (griglia delle maschere), "ms": {"dec", "net", "post"},
-                   "det": [[classe, conf, x1, y1, x2, y2 (normalizzati sul frame dritto), n. maschera o -1]]}
+                   "det": [[classe, conf, x1, y1, x2, y2 (normalizzati sul frame dritto), n. maschera o -1]],
+                   "clk": {"rx0", "rx1" (primo e ultimo byte del frame ricevuti), "tx" (risposta inviata),
+                           in ns dell'orologio del PC: il telefono ne ricava andata, PC e ritorno}}
     maschere: una dopo l'altra, w*h bit riga per riga (numpy.packbits), ognuna arrotondata al byte.
 
 Il telefono tiene al massimo 2 frame in viaggio e ne manda un altro solo quando arriva una
@@ -33,6 +36,13 @@ una risposta per ogni frame).
 Stessa rete, soglie e griglia di tool/replay_video.py: confidenza 0.25, IoU 0.5, al massimo 30
 rilevamenti; maschere a 1/4 della risoluzione della rete, senza il bordo del letterbox (frame
 1280x960 con la s a 1280 → griglia 320x240). Un riepilogo ogni 10 s sul terminale.
+
+La rete gira in FP16 (calcoli a 16 bit); con --fp32 si torna a 32 bit.
+
+Intoppi del Wi-Fi (pipeline P, punto 1 bis): sempre, anche senza --verbose, una riga "PAUSA" quando
+in azione passano più di 300 ms senza dati tra un frame e il successivo, o quando un frame impiega più
+di 300 ms ad arrivare tutto. Ora con i millesimi, da confrontare con le righe "LENTO" del telefono
+(logcat, tag LandingRemote).
 """
 
 import argparse
@@ -42,6 +52,7 @@ import struct
 import sys
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import cv2
@@ -56,6 +67,7 @@ from replay_video import CONF, IOU, MAX_DET, content_rect, model_imgsz, parse_im
 MAGIC_FRAME = b"LDF1"
 MAGIC_RESULT = b"LDR1"
 SUMMARY_PERIOD_S = 10.0
+STALL_NS = 300_000_000  # pausa nell'arrivo dei frame da segnalare (in azione)
 ROTATIONS = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
 
 
@@ -76,15 +88,20 @@ def send_answer(conn: socket.socket, lock: threading.Lock, header: dict, masks: 
         conn.sendall(MAGIC_RESULT + struct.pack(">II", len(head), len(masks)) + head + masks)
 
 
+def clock() -> str:
+    """Ora con i millesimi, per confrontare le righe del server con quelle del telefono."""
+    return datetime.now().strftime("%H:%M:%S.%f")[:-3]
+
+
 class Stats:
-    """Medie ogni 10 s: frame/s, dimensione dei JPEG, banda, tempi di decodifica, rete e post."""
+    """Medie ogni 10 s: frame/s, dimensione dei JPEG, banda, tempi di decodifica, rete e post, pause."""
 
     def __init__(self):
         self.reset()
 
     def reset(self):
         self.start = time.time()
-        self.frames = self.skipped = self.bytes = 0
+        self.frames = self.skipped = self.bytes = self.stalls = 0
         self.dec = self.net = self.post = 0.0
 
     def maybe_print(self):
@@ -92,7 +109,8 @@ class Stats:
         if s < SUMMARY_PERIOD_S:
             return
         n = max(self.frames, 1)
-        print(f"{time.strftime('%H:%M:%S')} | {self.frames / s:.1f} frame/s ({self.skipped} saltati) | "
+        print(f"{time.strftime('%H:%M:%S')} | {self.frames / s:.1f} frame/s ({self.skipped} saltati, "
+              f"{self.stalls} pause) | "
               f"JPEG {self.bytes / 1024 / max(self.frames + self.skipped, 1):.0f} KB, "
               f"{self.bytes * 8 / 1e6 / s:.1f} Mbit/s | decodifica {self.dec / n:.1f} ms | "
               f"rete {self.net / n:.1f} ms | post {self.post / n:.1f} ms", flush=True)
@@ -110,7 +128,7 @@ def analyze(model, args, jpeg: bytes, head: dict) -> tuple[dict, bytes]:
         img = cv2.rotate(img, ROTATIONS[rot])
     t1 = time.perf_counter()
     r = model.predict(img, imgsz=args.imgsz, conf=CONF, iou=IOU, max_det=MAX_DET, device=args.device,
-                      verbose=False)[0]
+                      quantize=args.quantize, verbose=False)[0]
     t2 = time.perf_counter()
 
     wanted = set(head.get("masks", ["*"]))
@@ -145,16 +163,33 @@ def serve_client(conn: socket.socket, model, args):
     slot = {"frame": None, "closed": False}  # ultimo frame arrivato e non ancora analizzato
     ready = threading.Condition()
     stats = Stats()
+    last_tx = [0]  # istante (ns) dell'ultima risposta con risultati inviata (lista: modificabile dal thread)
 
     def reader():
+        prev_end = 0  # fine del frame precedente (ns)
+        prev_act = False  # il frame precedente era in azione
         try:
             while True:
                 magic = recv_exact(conn, 4)
+                rx0 = time.monotonic_ns()  # primo byte del frame (il lettore aspetta sempre su recv)
                 if magic != MAGIC_FRAME:
                     raise ConnectionError(f"messaggio non valido: {magic!r}")
                 head_len, jpeg_len = struct.unpack(">II", recv_exact(conn, 8))
                 head = json.loads(recv_exact(conn, head_len))
                 jpeg = recv_exact(conn, jpeg_len)
+                rx1 = time.monotonic_ns()
+                head["_rx"] = (rx0, rx1)
+                # Pausa: in azione il telefono manda un frame appena ha una risposta, quindi più di 300 ms
+                # senza dati vuol dire un frame (o una risposta) fermo nel Wi-Fi. A riposo è normale.
+                gap = rx0 - prev_end if prev_end else 0
+                transfer = rx1 - rx0
+                if (prev_act and gap > STALL_NS) or transfer > STALL_NS:
+                    stats.stalls += 1
+                    since_answer = (rx0 - last_tx[0]) / 1e6 if last_tx[0] else -1
+                    print(f"{clock()} | PAUSA prima del frame {head.get('id')}: {gap / 1e6:.0f} ms senza dati, "
+                          f"trasferimento {transfer / 1e6:.0f} ms, ultima risposta inviata {since_answer:.0f} ms "
+                          f"prima", flush=True)
+                prev_end, prev_act = rx1, bool(head.get("act", True))
                 with ready:
                     old = slot["frame"]
                     slot["frame"] = (head, jpeg)
@@ -184,18 +219,22 @@ def serve_client(conn: socket.socket, model, args):
         except ValueError as e:
             print(f"Frame {head.get('id')}: {e}", flush=True)
             header, masks = {"id": head["id"], "skipped": True}, b""
+        rx0, rx1 = head["_rx"]
+        header["clk"] = {"rx0": rx0, "rx1": rx1, "tx": time.monotonic_ns()}
         try:
             send_answer(conn, send_lock, header, masks)
         except OSError:
             break
+        last_tx[0] = header["clk"]["tx"]
         if not header.get("skipped"):
             stats.frames += 1
             stats.dec += header["ms"]["dec"]
             stats.net += header["ms"]["net"]
             stats.post += header["ms"]["post"]
         if args.verbose:
-            print(f"frame {head['id']}: {len(header.get('det', []))} ril., griglia {header.get('w')}x{header.get('h')}, "
-                  f"{header.get('ms')}", flush=True)
+            print(f"{clock()} | frame {head['id']}: {len(header.get('det', []))} ril., griglia "
+                  f"{header.get('w')}x{header.get('h')}, {header.get('ms')}, arrivo {(rx1 - rx0) / 1e6:.0f} ms, "
+                  f"tempo sul PC {(header['clk']['tx'] - rx1) / 1e6:.0f} ms", flush=True)
         stats.maybe_print()
     conn.close()
 
@@ -205,6 +244,7 @@ def main():
     ap.add_argument("--model", default=str(PROJECT.parent / "models" / "landing_s_1280_v8.pt"))
     ap.add_argument("--imgsz", type=parse_imgsz, default=None, help='es. 1280 o "960,1280" (default: dal modello)')
     ap.add_argument("--device", default=None, help="0 (GPU) o cpu; default: GPU se c'è")
+    ap.add_argument("--fp32", action="store_true", help="calcoli a 32 bit invece di 16 (più lento; per confronti)")
     ap.add_argument("--port", type=int, default=5005)
     ap.add_argument("--verbose", action="store_true", help="una riga per frame")
     args = ap.parse_args()
@@ -214,10 +254,14 @@ def main():
         args.imgsz = model_imgsz(model, args.model)
     if args.device is None:
         args.device = "0" if torch.cuda.is_available() else "cpu"
+    # Precisione dei calcoli sulla GPU: 16 bit di default (tempi quasi dimezzati, rilevazioni praticamente
+    # uguali). Sulla CPU Ultralytics usa comunque 32 bit.
+    args.quantize = 32 if args.fp32 or args.device == "cpu" else 16
     # Primo predict a vuoto: carica la rete sulla GPU prima che arrivi il telefono (il primo è lento).
     t = time.time()
-    model.predict(np.zeros((960, 1280, 3), np.uint8), imgsz=args.imgsz, device=args.device, verbose=False)
-    print(f"Modello {Path(args.model).name}, imgsz {args.imgsz}, device {args.device} "
+    model.predict(np.zeros((960, 1280, 3), np.uint8), imgsz=args.imgsz, device=args.device,
+                  quantize=args.quantize, verbose=False)
+    print(f"Modello {Path(args.model).name}, imgsz {args.imgsz}, device {args.device}, FP{args.quantize} "
           f"(pronto in {time.time() - t:.1f} s)")
 
     with socket.create_server(("0.0.0.0", args.port)) as server:

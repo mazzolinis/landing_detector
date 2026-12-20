@@ -21,6 +21,7 @@ import 'package:landing_detector/logging/log_config.dart';
 import 'package:landing_detector/logging/log_summary.dart';
 import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/motion_monitor.dart';
 import 'package:landing_detector/logic/result_watchdog.dart';
 import 'package:landing_detector/logic/zone_state.dart';
@@ -81,7 +82,7 @@ class DetectionController extends ChangeNotifier {
   // --- Frequenza variabile ---
   bool _activeMode = false; // modalità azione (analisi senza limite di frequenza)
   bool _zoneMasksOn = true; // il plugin invia anche le maschere di forbidden_area (calibrazione)
-  DateTime _lastCarrierSeen = DateTime(2000);
+  DateTime _lastPlaySeen = DateTime(2000); // ultimo portatore o palla visti
 
   // --- Audio ---
   final AudioPlayer _player = AudioPlayer();
@@ -459,7 +460,7 @@ class DetectionController extends ChangeNotifier {
     }
 
     // In calibrazione si analizza al massimo ritmo: più frame = mediana più affidabile.
-    _updateFrequency(r.carrier != null || logic.zoneState == ZoneState.calibrating);
+    _updateFrequency(r.playInSight || logic.zoneState == ZoneState.calibrating);
 
     _update(() => report = r);
   }
@@ -485,12 +486,13 @@ class DetectionController extends ChangeNotifier {
     measuredHz = 0.8 * measuredHz + 0.2 * (1000 / dtMs);
   }
 
-  /// Frequenza alta se c'è un portatore (o c'era fino a kActiveHold fa), bassa altrimenti.
-  void _updateFrequency(bool carrierVisible) {
+  /// Frequenza alta se c'è gioco in vista, cioè un portatore o la palla (o c'era fino a kActiveHold
+  /// fa), bassa altrimenti.
+  void _updateFrequency(bool playInSight) {
     final now = DateTime.now();
-    if (carrierVisible) _lastCarrierSeen = now;
+    if (playInSight) _lastPlaySeen = now;
     // Durante il disegno l'analisi non serve: ritmo di riposo (l'anteprima resta fluida).
-    final wantActive = logic.zoneState != ZoneState.editing && now.difference(_lastCarrierSeen) < kActiveHold;
+    final wantActive = logic.zoneState != ZoneState.editing && now.difference(_lastPlaySeen) < kActiveHold;
     final wantZoneMasks = logic.zoneState == ZoneState.calibrating;
     if (wantActive != _activeMode || wantZoneMasks != _zoneMasksOn) {
       if (LogConfig.full && wantActive != _activeMode) {
@@ -514,11 +516,9 @@ class DetectionController extends ChangeNotifier {
   /// Descrizione testuale di un singolo rilevamento.
   String _describe(YOLOResult r) {
     final conf = r.confidence.toStringAsFixed(2);
-    final mask = r.mask;
-    if (mask == null || mask.isEmpty) return '${r.className} $conf (senza maschera)';
-    // fold è come std::accumulate: somma, riga per riga, le celle > 0.
-    final pixels = mask.fold<int>(0, (sum, row) => sum + row.where((v) => v > 0).length);
-    return '${r.className} $conf ($pixels px)';
+    final mask = MaskGrid.of(r);
+    if (mask == null) return '${r.className} $conf (senza maschera)';
+    return '${r.className} $conf (${mask.count} px)';
   }
 
   void onPerformance(YOLOPerformanceMetrics m) {

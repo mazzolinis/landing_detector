@@ -1,5 +1,7 @@
 // Strumenti comuni ai test dell'interfaccia (senza telefono: niente camera, sensori e audio nativi).
 
+import 'dart:typed_data';
+
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -44,7 +46,10 @@ LandingLogic logicIn(ZoneState target) {
     confidence: 0.9,
     boundingBox: Rect.zero,
     normalizedBox: Rect.zero,
-    mask: [for (var y = 0; y < 160; y++) List<double>.filled(120, y > 100 ? 1 : 0)],
+    // Maschera 120x160 come byte: righe 101..159 dentro (1), le altre fuori (0).
+    maskBytes: Uint8List(120 * 160)..fillRange(101 * 120, 160 * 120, 1),
+    maskWidth: 120,
+    maskHeight: 160,
   );
   final t0 = DateTime(2026, 1, 1, 12);
   for (var i = 0; logic.zoneState != target && i < 1000; i++) {

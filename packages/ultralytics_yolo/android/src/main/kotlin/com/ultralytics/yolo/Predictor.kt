@@ -147,6 +147,13 @@ abstract class BasePredictor : Predictor {
     /** [landing_detector] Build the coloured overlay image of the masks (only needed when overlays are shown). */
     var buildOverlayImage: Boolean = true
 
+    /**
+     * [landing_detector] Individual masks as bytes (Masks.bytes: one ByteArray per detection, 1 = inside)
+     * instead of float matrices (Masks.masks): 8 times less data towards Dart and no boxed Floats.
+     * Set by YOLOView for the streaming; the single-image API (YOLOPlugin) keeps the float matrices.
+     */
+    var byteMasks: Boolean = false
+
     fun close() {
         if (isInterpreterInitialized()) {
             rtModel.close()

@@ -38,6 +38,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logging/log_summary.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 
@@ -63,22 +64,19 @@ String fmt(double s) {
   return '${m.toString().padLeft(2, '0')}:${(s - m * 60).toStringAsFixed(1).padLeft(4, '0')}';
 }
 
-/// Lunghezze alternate di 0 e 1 (vedi rle() nello script Python) → maschera gh righe x gw colonne.
-List<List<double>> decodeRle(String rle, int gw, int gh) {
-  final rows = List.generate(gh, (_) => List<double>.filled(gw, 0));
+/// Lunghezze alternate di 0 e 1 (vedi rle() nello script Python) → maschera gw x gh, un byte per
+/// cella riga per riga (come i maskBytes del plugin).
+Uint8List decodeRle(String rle, int gw, int gh) {
+  final cells = Uint8List(gw * gh);
   var pos = 0;
-  var value = 0.0;
+  var value = 0;
   for (final run in rle.split(',')) {
     final n = int.parse(run);
-    if (value == 1) {
-      for (var k = pos; k < pos + n; k++) {
-        rows[k ~/ gw][k % gw] = 1;
-      }
-    }
+    if (value == 1) cells.fillRange(pos, pos + n, 1);
     pos += n;
     value = 1 - value;
   }
-  return rows;
+  return cells;
 }
 
 /// Un frame del JSON → rilevamenti nel formato del plugin.
@@ -100,7 +98,9 @@ List<YOLOResult> parseFrame(Map<String, dynamic> f, int gw, int gh) => [
         (d[4] as num).toDouble(),
         (d[5] as num).toDouble(),
       ),
-      mask: d[6] == null ? null : decodeRle(d[6] as String, gw, gh),
+      maskBytes: d[6] == null ? null : decodeRle(d[6] as String, gw, gh),
+      maskWidth: d[6] == null ? 0 : gw,
+      maskHeight: d[6] == null ? 0 : gh,
     ),
 ];
 
@@ -109,13 +109,11 @@ List<YOLOResult> parseFrame(Map<String, dynamic> f, int gw, int gh) => [
 Uint8List? frameZone(List<YOLOResult> dets, int gw, int gh) {
   Uint8List? cells;
   for (final d in dets) {
-    final mask = d.mask;
+    final mask = MaskGrid.of(d);
     if (d.className != 'forbidden_area' || d.confidence < kZoneMinConf || mask == null) continue;
     cells ??= Uint8List(gw * gh); // "??=" assegna solo se è ancora null
-    for (var y = 0; y < gh; y++) {
-      for (var x = 0; x < gw; x++) {
-        if (mask[y][x] > 0) cells[y * gw + x] = 1;
-      }
+    for (var i = 0; i < cells.length; i++) {
+      if (mask.cells[i] != 0) cells[i] = 1;
     }
   }
   return cells;

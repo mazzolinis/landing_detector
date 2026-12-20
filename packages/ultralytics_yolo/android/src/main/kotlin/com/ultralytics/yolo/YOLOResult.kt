@@ -36,7 +36,13 @@ data class Box(
 
 data class Masks(
     val masks: List<List<List<Float>>>, // Individual probability maps (matrix list)
-    val combinedMask: Bitmap?           // Combined mask image
+    val combinedMask: Bitmap?,          // Combined mask image
+    // [landing_detector] With Predictor.byteMasks (and for the PC answers): one ByteArray per detection,
+    // width x height cells row by row, 1 = inside; an empty array = no mask (class not requested).
+    // masks is then empty.
+    val bytes: List<ByteArray>? = null,
+    val width: Int = 0,
+    val height: Int = 0
 )
 
 data class SemanticMask(

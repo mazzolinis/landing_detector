@@ -17,8 +17,8 @@ Every change is marked with a `[landing_detector]` comment in the sources.
      `BasePredictor.maskClasses`, applied in `Segmenter.generateCombinedMaskImage`; empty masks are
      skipped in `YOLOView.convertResultToStreamData`.
    - Reason: each 160x120 mask is converted to nested lists of boxed doubles and serialized value
-     by value, which cost about 20 ms per detection and frame in the original code
-     (`data_logs/speed_1.txt`). With changes 3-5 a mask costs about 1-2 ms (`data_logs/speed_3.txt`).
+     by value, which cost about 20 ms per detection and frame in the original code.
+     With changes 3-5 a mask costs about 1-2 ms.
 
 2. **Frequency check before the bitmap conversion** (`YOLOView.onFrame`): the original code
    converted every camera frame (about 30 per second) from YUV to a bitmap and only then discarded
@@ -27,14 +27,15 @@ Every change is marked with a `[landing_detector]` comment in the sources.
 
 3. **Non-blocking hand-off to the main thread** (`YOLOPlatformView.sendStreamData`): the original
    code posted the results to the main thread and then waited (`CountDownLatch`, up to 100 ms) for
-   the serialization to finish, so the analysis thread was idle about 20 ms per mask
-   (`data_logs/speed_2.txt`). Now the analysis thread continues at once. If the previous hand-off
+   the serialization to finish, so the analysis thread was idle about 20 ms per mask.
+   Now the analysis thread continues at once. If the previous hand-off
    is still pending, its data is replaced by the newest (latest wins); dropped results are logged
    every 10 as `LandingTiming: risultati scartati`.
 
 4. **Mask rows as typed arrays** (`YOLOView.convertResultToStreamData`): each row is a `DoubleArray`,
    which the Flutter codec copies in one block (`Float64List` in Dart), instead of 19,200 boxed
    doubles encoded one by one. `MapConverter.convertMaskData` uses `Float64List` rows without copying.
+   Since change 9 the camera stream sends masks as bytes instead; this path remains for other callers.
 
 5. **No colour overlay image when overlays are hidden** (`Segmenter.generateCombinedMaskImage`,
    `BasePredictor.buildOverlayImage` = `YOLOView.showOverlays`): the 640x480 colour image of the
@@ -72,6 +73,25 @@ Every change is marked with a `[landing_detector]` comment in the sources.
    `getRemoteStats` → `YOLOView.takeRemoteStats()`; averages since the previous call, then reset;
    null with the local network), so the app can write them in its own log.
    `YOLOView.stop()` closes the connection. The native overlay shows boxes only (no colour mask image).
+9. **Masks as bytes in the camera stream** (Android only): `Predictor.byteMasks` (set by `YOLOView`
+   for the stream) makes `Segmenter.generateCombinedMaskImage` fill one `ByteArray` per detection
+   (w x h cells of the cropped mask grid, row by row, 1 = inside, empty array = class not in
+   `maskClasses`) in the new `Masks.bytes` / `width` / `height`, instead of float matrices of boxed
+   Floats; `RemotePredictor` unpacks the PC bits straight into the same bytes.
+   `convertResultToStreamData` sends them as `maskBytes` (one block, `Uint8List` in Dart, 8 times
+   less than rows of doubles: 77 KB instead of 614 KB for a 320x240 mask) with `maskWidth` /
+   `maskHeight`; the Dart `YOLOResult` has the new fields `maskBytes`, `maskWidth`, `maskHeight`
+   (`mask` stays null in the stream). The single-image API (`YOLOPlugin`) still uses float matrices.
+10. **Wi-Fi diagnosis for the network on a PC** (Android only, `RemotePredictor.kt`, manifest):
+   `RemotePredictor` takes a `Context` (passed by `YOLOView`) and holds a `WifiLock` in mode
+   `WIFI_MODE_FULL_LOW_LATENCY` (`WIFI_MODE_FULL_HIGH_PERF` below Android 10) from creation to
+   `close()`. The stats returned by `getRemoteStats()` add the Wi-Fi link (`wifiRssi`,
+   `wifiLinkMbps`, `wifiTxMbps`, `wifiRxMbps`, `wifiMhz`, `wifiLock`), the average and maximum outbound
+   / return times (`outMs`, `outMaxMs`, `backMs`, `backMaxMs`) and the frames answered more than 300 ms
+   after sending (`slow`, `slowWorstMs`, `slowOutMs`, `slowPcMs`, `slowBackMs`). Outbound and return are
+   split with the PC clock times of the answer (`clk`: `rx0`, `rx1`, `tx`) and an NTP-like offset
+   (`ClockSync`). The frame header gains `act` (action/rest). The plugin manifest declares
+   `WAKE_LOCK` and `ACCESS_WIFI_STATE` (normal permissions, no dialog).
 
 ## Known caveats
 

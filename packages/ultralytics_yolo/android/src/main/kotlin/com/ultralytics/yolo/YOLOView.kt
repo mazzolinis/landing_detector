@@ -185,7 +185,7 @@ class YOLOView @JvmOverloads constructor(
         if (current != null && current.address == address) return current
         current?.close()
         remotePredictor = address?.let { a ->
-            RemotePredictor(a).also { it.onAnswer = ::publishRemoteResult }
+            RemotePredictor(a, context).also { it.onAnswer = ::publishRemoteResult }
         }
         return remotePredictor
     }
@@ -1614,6 +1614,7 @@ class YOLOView @JvmOverloads constructor(
                     basePredictor.includeRawMaskData = streamConfig?.includeMasks == true
                     basePredictor.maskClasses = streamConfig?.maskClasses // [landing_detector]
                     basePredictor.buildOverlayImage = showOverlays // [landing_detector]
+                    basePredictor.byteMasks = true // [landing_detector] masks to Dart as bytes
                 }
                 
                 val tPredictStart = System.nanoTime() // [landing_detector]
@@ -1636,7 +1637,7 @@ class YOLOView @JvmOverloads constructor(
                 val convertNs = publishResult(resultWithOriginalImage)
                 // [landing_detector]
                 recordTiming(tStart, tBitmapEnd, tPredictStart, tPredictEnd, convertNs, System.nanoTime(),
-                    result.masks?.masks?.count { it.isNotEmpty() } ?: 0)
+                    result.masks?.let { m -> m.bytes?.count { it.isNotEmpty() } ?: m.masks.count { it.isNotEmpty() } } ?: 0)
             } catch (e: Exception) {
                 Log.e(TAG, "Error during prediction", e)
             }
@@ -2111,6 +2112,16 @@ class YOLOView @JvmOverloads constructor(
                 normalizedBox["bottom"] = box.xywhn.bottom.toDouble()
                 detection["normalizedBox"] = normalizedBox
                 
+                // [landing_detector] Masks as bytes (local Segmenter with byteMasks, PC answers): one
+                // ByteArray per mask, a single block for the Flutter codec (Uint8List in Dart), 8 times
+                // less than rows of doubles. Keys maskBytes / maskWidth / maskHeight.
+                val maskBytes = result.masks?.bytes?.getOrNull(detectionIndex)
+                if (config.includeMasks && maskBytes != null && maskBytes.isNotEmpty()) {
+                    detection["maskBytes"] = maskBytes
+                    detection["maskWidth"] = result.masks!!.width
+                    detection["maskHeight"] = result.masks!!.height
+                }
+
                 // Add mask data for segmentation (if available and enabled)
                 if (config.includeMasks && result.masks != null && detectionIndex < result.masks!!.masks.size &&
                     result.masks!!.masks[detectionIndex].isNotEmpty() // [landing_detector] skipped class: no mask

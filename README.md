@@ -53,13 +53,21 @@ The app opens on a start screen whose choices are saved on the phone:
 - **Clip quality** (for the future micro-clips) and **orientation** (landscape, portrait or
   automatic; landscape and portrait stay locked for the whole session).
 
-Log files: `adb pull /sdcard/Android/data/com.example.landing_detector/files/logs data_logs/phone`.
+Log files: `adb pull /sdcard/Android/data/com.example.landing_detector/files/logs/. data_logs/scaricati/`
+(a transit folder; `data_logs/LEGGIMI.md` lists the logs worth keeping).
+
+To delete old logs from the phone, keeping the 10 newest (pull them first; run it with `echo rm`
+instead of `rm` to see what would be deleted):
+
+```bash
+adb shell 'cd /sdcard/Android/data/com.example.landing_detector/files/logs && ls -t session_*.txt | tail -n +11 | xargs rm'
+```
 
 `flutter run` also prints hundreds of Android and camera messages, mostly at startup. To keep only
 the app's lines:
 
 ```bash
-flutter run --profile 2>&1 | grep --line-buffered -E '^(I/flutter|I/LandingTiming)|^[^A-Z]|^[A-Z][^/]|FAILURE|rror:|Exception' | tee data_logs/test.txt
+flutter run --profile 2>&1 | grep --line-buffered -E '^(I/flutter|I/LandingTiming)|^[^A-Z]|^[A-Z][^/]|FAILURE|rror:|Exception' | tee data_logs/scaricati/test.txt
 ```
 
 ## Code layout
@@ -125,7 +133,10 @@ sends the detections back; zone, logic and alarm stay on the phone. Start the se
 python landing_detector/server/landing_server.py --model models/landing_s_1280_v8.pt   # port 5005
 ```
 
-then build the app with the PC address (for now a build option, not a setting):
+The network runs in FP16 (16-bit, about 1.6 times faster with practically the same detections); add
+`--fp32` to go back to 32-bit for comparisons.
+
+Then build the app with the PC address (for now a build option, not a setting):
 
 ```bash
 flutter run --dart-define=PC_ADDRESS=192.168.1.20:5005          # Wi-Fi / hotspot (PC IP: hostname -I)
@@ -139,6 +150,14 @@ phone logs averages every 10 s (`adb logcat -s LandingRemote`: answers/s, JPEG t
 bandwidth, round trip, latency, PC times), the server prints its own. The same averages go into the
 app's session log (Test mode) as a `COLLEGAMENTO` line after each `RIEPILOGO`. Without the define the app
 uses the network on the phone as before.
+
+Short Wi-Fi stalls: during the session the phone asks Android for low-latency Wi-Fi (no Wi-Fi power
+save, fewer scans; effective only when the phone is connected to a router, not as a hotspot). The
+`COLLEGAMENTO` line also shows the Wi-Fi link (signal in dBm, band, link speeds), the average
+outbound (phone → whole frame on the PC) and return times, and the frames answered more than 300 ms
+after sending (`LENTI`, with where the time of the worst one went). Each slow frame also gets a
+`LENTO` line in `adb logcat -s LandingRemote`, and the server prints a `PAUSA` line (time with
+milliseconds) when, during action, no data arrives for more than 300 ms: compare the two by time.
 
 If no result arrives for 0.5 s during action (1.5 s at rest, 5 s after the start), in both modes the
 screen gets an orange border and the message "il PC non risponde" / "camera o rete ferme", and a

@@ -10,7 +10,7 @@ import 'package:landing_detector/settings/app_settings.dart';
 
 /// Log su file (modalità Test): una sessione = un file, con l'ora su ogni riga.
 /// Cartella: /sdcard/Android/data/com.example.landing_detector/files/logs/ (dal PC:
-/// `adb pull /sdcard/Android/data/com.example.landing_detector/files/logs data_logs/phone`).
+/// `adb pull /sdcard/Android/data/com.example.landing_detector/files/logs/. data_logs/scaricati/`).
 /// Ci finisce tutto ciò che l'app scrive con debugPrint, senza i messaggi di Android.
 ///
 /// Niente flush() durante la sessione: l'IOSink passa le righe al file in continuazione, in

@@ -15,12 +15,19 @@ import '../../helpers/widget_helpers.dart';
 
 void main() {
   for (final landscape in [false, true]) {
-    testWidgets('Camera ${landscape ? 'orizzontale' : 'verticale'}: comandi di Test; Indietro torna all\'inizio',
-        (tester) async {
+    testWidgets('Camera ${landscape ? 'orizzontale' : 'verticale'}: comandi di Test; Indietro torna all\'inizio', (
+      tester,
+    ) async {
       phoneScreen(tester, landscape: landscape);
       await openLive(tester, prefs: {'mode': 'test'});
       // Se qualcosa non ci stesse, il test fallirebbe con un "overflow".
-      for (final t in ['Impostazioni', 'Disegna zona', 'Ricalibra zona', 'Segna landing', 'Mostra rilevamenti grezzi']) {
+      for (final t in [
+        'Impostazioni',
+        'Disegna zona',
+        'Ricalibra zona',
+        'Segna landing',
+        'Mostra rilevamenti grezzi',
+      ]) {
         expect(find.byTooltip(t), findsOneWidget, reason: t);
       }
       expect(find.text('allarmi 0 · segnati 0'), findsOneWidget);
@@ -33,13 +40,12 @@ void main() {
 
   for (final landscape in [false, true]) {
     for (final state in [ZoneState.proposal, ZoneState.gaveUp]) {
-      testWidgets('${state.name} ${landscape ? 'orizzontale' : 'verticale'}: pulsanti tutti sullo schermo',
-          (tester) async {
+      testWidgets('${state.name} ${landscape ? 'orizzontale' : 'verticale'}: pulsanti tutti sullo schermo', (
+        tester,
+      ) async {
         phoneScreen(tester, landscape: landscape);
         SharedPreferences.setMockInitialValues({});
-        await tester.pumpWidget(
-          MaterialApp(home: DetectionPage(useSensors: false, logic: logicIn(state))),
-        );
+        await tester.pumpWidget(MaterialApp(home: DetectionPage(useSensors: false, logic: logicIn(state))));
         await tester.pump();
         final tips = state == ZoneState.proposal
             ? ['Conferma zona', 'Ricalibra', 'Correggi', 'Impostazioni']
@@ -48,8 +54,11 @@ void main() {
         for (final t in tips) {
           final r = tester.getRect(find.byTooltip(t));
           // Ogni pulsante deve stare interamente dentro lo schermo.
-          expect(r.left >= 0 && r.top >= 0 && r.right <= screen.width && r.bottom <= screen.height, isTrue,
-              reason: '$t fuori dallo schermo: $r');
+          expect(
+            r.left >= 0 && r.top >= 0 && r.right <= screen.width && r.bottom <= screen.height,
+            isTrue,
+            reason: '$t fuori dallo schermo: $r',
+          );
         }
         await tester.pumpWidget(const SizedBox()); // chiude la pagina (timer, sensori)
       });
@@ -64,10 +73,20 @@ void main() {
       await tester.pumpWidget(MaterialApp(home: DetectionPage(useSensors: false, logic: logic)));
       await tester.pump();
       final screen = tester.view.physicalSize / tester.view.devicePixelRatio;
-      for (final t in ['Traccia bordo', 'Aggiungi', 'Cancella', 'Pennello medio', 'Conferma disegno', 'Annulla disegno']) {
+      for (final t in [
+        'Traccia bordo',
+        'Aggiungi',
+        'Cancella',
+        'Pennello medio',
+        'Conferma disegno',
+        'Annulla disegno',
+      ]) {
         final r = tester.getRect(find.byTooltip(t));
-        expect(r.left >= 0 && r.top >= 0 && r.right <= screen.width && r.bottom <= screen.height, isTrue,
-            reason: '$t fuori dallo schermo: $r');
+        expect(
+          r.left >= 0 && r.top >= 0 && r.right <= screen.width && r.bottom <= screen.height,
+          isTrue,
+          reason: '$t fuori dallo schermo: $r',
+        );
       }
       await tester.pumpWidget(const SizedBox());
     });

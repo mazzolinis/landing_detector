@@ -13,35 +13,41 @@ import 'package:ultralytics_yolo/ultralytics_yolo.dart';
 import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
+import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/motion_monitor.dart';
 
 const int w = 20;
 const int h = 20;
 
-/// Maschera w x h con valore 1 nel rettangolo [x0, x1] x [y0, y1] (estremi inclusi), 0 fuori.
+/// Maschera w x h (un byte per cella, come la manda il plugin) con valore 1 nel rettangolo
+/// [x0, x1] x [y0, y1] (estremi inclusi), 0 fuori.
 /// [gw] e [gh] cambiano la griglia (es. 160x120 come il telefono) per i test sulle soglie.
-List<List<double>> rectMask(int x0, int y0, int x1, int y1, {int gw = w, int gh = h}) => [
-  for (var y = 0; y < gh; y++) [for (var x = 0; x < gw; x++) (x >= x0 && x <= x1 && y >= y0 && y <= y1) ? 1.0 : 0.0],
-];
+MaskGrid rectMask(int x0, int y0, int x1, int y1, {int gw = w, int gh = h}) {
+  final cells = Uint8List(gw * gh);
+  for (var y = y0; y <= y1; y++) {
+    cells.fillRange(y * gw + x0, y * gw + x1 + 1, 1);
+  }
+  return MaskGrid(gw, gh, cells);
+}
 
 /// Come rectMask, ma con un "buco" rettangolare (es. un giocatore che copre la zona).
-List<List<double>> rectWithHole(List<int> outer, List<int> hole) {
+MaskGrid rectWithHole(List<int> outer, List<int> hole) {
   final m = rectMask(outer[0], outer[1], outer[2], outer[3]);
   for (var y = hole[1]; y <= hole[3]; y++) {
-    for (var x = hole[0]; x <= hole[2]; x++) {
-      m[y][x] = 0;
-    }
+    m.cells.fillRange(y * m.w + hole[0], y * m.w + hole[2] + 1, 0);
   }
   return m;
 }
 
-YOLOResult det(String cls, double conf, List<List<double>> mask) => YOLOResult(
+YOLOResult det(String cls, double conf, MaskGrid mask) => YOLOResult(
   classIndex: 0,
   className: cls,
   confidence: conf,
   boundingBox: Rect.zero,
   normalizedBox: Rect.zero,
-  mask: mask,
+  maskBytes: mask.cells,
+  maskWidth: mask.w,
+  maskHeight: mask.h,
 );
 
 final zone = det('forbidden_area', 0.7, rectMask(0, 10, 19, 19));
@@ -52,16 +58,10 @@ final groundInZone = det('carrier_ground', 0.4, rectMask(8, 5, 11, 14));
 /// Logica con una zona già attiva (salta la calibrazione): per i test sui piedi.
 /// La griglia è quella della maschera della zona.
 LandingLogic activeLogic([YOLOResult? zoneDet]) {
-  final mask = (zoneDet ?? zone).mask!;
-  final gh = mask.length;
-  final gw = mask[0].length;
-  final cells = Uint8List(gw * gh);
-  for (var y = 0; y < gh; y++) {
-    for (var x = 0; x < gw; x++) {
-      if (mask[y][x] > 0) cells[y * gw + x] = 1;
-    }
-  }
-  return LandingLogic()..setZone(cells, gw, gh); // ".." = chiama setZone e restituisce l'oggetto
+  final mask = MaskGrid.of(zoneDet ?? zone)!;
+  // Copia delle celle: la logica tiene la zona come riferimento fisso.
+  return LandingLogic()
+    ..setZone(Uint8List.fromList(mask.cells), mask.w, mask.h); // ".." = chiama e restituisce l'oggetto
 }
 
 /// Simula la calibrazione: un frame ogni 125 ms (8 analisi/s) per 3 s + 1 frame finale.

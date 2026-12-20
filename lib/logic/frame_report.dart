@@ -8,6 +8,7 @@ import 'package:landing_detector/logic/zone_state.dart';
 /// Esito dell'analisi di un frame: serve per il log, per lo schermo e per i test.
 class FrameReport {
   final YOLOResult? carrier; // portatore scelto (il più sicuro), null se nessuno
+  final bool ballSeen; // la rete ha visto la palla: serve solo al ritmo di analisi, non al fallo
   final int feetCells; // celle dei piedi del portatore (0 se non è carrier_ground)
   final int feetInZone; // di queste, quante sono nella zona proibita
   final int feetTop; // prima riga della fascia dei piedi (-1 se non calcolata): serve all'overlay
@@ -21,6 +22,7 @@ class FrameReport {
 
   const FrameReport({
     required this.carrier,
+    required this.ballSeen,
     required this.feetCells,
     required this.feetInZone,
     required this.feetTop,
@@ -32,6 +34,10 @@ class FrameReport {
     required this.score,
     required this.alarm,
   });
+
+  /// C'è gioco in vista (un portatore o anche solo la palla) → analisi al ritmo massimo. La palla
+  /// conta perché durante un passaggio non c'è nessun portatore, ma ne arriva uno subito dopo.
+  bool get playInSight => carrier != null || ballSeen;
 
   /// Percentuale dei piedi nella zona (0..100).
   int get feetPercent => feetCells == 0 ? 0 : (100 * feetInZone / feetCells).round();

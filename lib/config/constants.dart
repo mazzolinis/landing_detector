@@ -65,8 +65,8 @@ const Size kRemoteAnalysisResolution = Size(1280, 960);
 const Size kSessionAnalysisResolution = kUsePc ? kRemoteAnalysisResolution : kAnalysisResolution;
 
 /// Frequenza di analisi variabile (inferenze al secondo):
-/// - "riposo": nessun portatore di palla in vista → si analizza poco, il telefono si scalda meno;
-/// - "azione": c'è un portatore → si analizza il più spesso possibile, cioè SENZA limite
+/// - "riposo": né portatore né palla in vista → si analizza poco, il telefono si scalda meno;
+/// - "azione": c'è un portatore o la palla (es. durante un passaggio) → si analizza il più spesso possibile, cioè SENZA limite
 ///   (inferenceFrequency = null).
 ///   Attenzione: il plugin conta l'intervallo 1/frequenza dalla FINE dell'analisi precedente,
 ///   non dall'inizio. Con 30 Hz aspettava 33 ms dopo ogni analisi e poi un frame nuovo della
@@ -74,8 +74,13 @@ const Size kSessionAnalysisResolution = kUsePc ? kRemoteAnalysisResolution : kAn
 ///   ~14. Per questo in azione il limite si toglie del tutto.
 const int kIdleHz = 2;
 
-/// Quanto restare in modalità "azione" dopo l'ultimo portatore visto.
+/// Quanto restare in modalità "azione" dopo l'ultimo portatore o l'ultima palla visti.
 const Duration kActiveHold = Duration(seconds: 2);
+
+/// Confidenza minima della palla per la modalità "azione" (non c'entra con il fallo). Bassa come
+/// per i portatori: un falso positivo costa solo un po' di calore, una palla persa può costare un
+/// passaggio. Da alzare se una falsa palla fissa tiene il telefono sempre in azione.
+const double kBallMinConf = 0.25;
 
 /// Controllo dei risultati (ResultWatchdog): se per troppo tempo non arriva nessun risultato della
 /// rete (PC scollegato o che non risponde, camera ferma) si avvisa con un messaggio, un bordo
