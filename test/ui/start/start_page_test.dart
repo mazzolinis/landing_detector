@@ -1,10 +1,15 @@
 // Test della schermata iniziale (senza telefono: niente camera, sensori e audio nativi).
 
+import 'dart:convert';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:landing_detector/main.dart';
+import 'package:landing_detector/remote/pc_discovery.dart';
 import 'package:landing_detector/settings/app_settings.dart';
+import 'package:landing_detector/ui/start/pc_search_page.dart';
 import 'package:landing_detector/ui/start/start_page.dart';
 
 import '../../helpers/widget_helpers.dart';
@@ -55,5 +60,29 @@ void main() {
     await tester.pumpWidget(const LandingApp(useSensors: false));
     await tester.pumpAndSettle();
     expect(find.byKey(kStartButtonKey), findsOneWidget);
+  });
+
+  testWidgets('Rete sul PC: Avvia apre la ricerca, il PC scelto parte e viene ricordato', (tester) async {
+    SharedPreferences.setMockInitialValues({'network': 'pc'});
+    final discovery = PcDiscovery(listen: false);
+    await tester.pumpWidget(MaterialApp(home: StartPage(useSensors: false, createDiscovery: () => discovery)));
+    await tester.pumpAndSettle();
+    expect(find.text('Rete sul PC: si sceglie dopo Avvia'), findsOneWidget);
+    await tester.tap(find.byKey(kStartButtonKey));
+    await settle(tester); // la rotellina della ricerca gira sempre: niente pumpAndSettle
+    expect(find.byType(PcSearchPage), findsOneWidget);
+    discovery.handleDatagram(
+      utf8.encode(
+        'LDA1${jsonEncode({'v': 1, 'name': 'pc-casa', 'port': 5005, 'model': 'm', 'prec': 'FP16', 'busy': false})}',
+      ),
+      '10.0.0.2',
+    );
+    await tester.pump();
+    await tester.tap(find.byKey(kConnectButtonKey));
+    await settle(tester); // si apre la schermata della camera
+    expect(find.byType(PcSearchPage), findsNothing);
+    final saved = await AppSettings.load();
+    expect(saved.network, NetworkChoice.pc);
+    expect(saved.pcAddress, '10.0.0.2:5005');
   });
 }

@@ -7,6 +7,7 @@ import 'package:landing_detector/logic/frame_report.dart';
 /// Accumula i dati dei frame e li riassume in una riga, poi si azzera.
 class LogSummary {
   int _frames = 0, _ground = 0, _jump = 0, _landing = 0, _alarms = 0;
+  int _ball = 0; // frame con la palla vista: tiene il ritmo pieno anche senza portatore (playInSight)
   int _timed = 0; // frame di cui si conoscono i tempi (arrivano in una callback separata)
   double _netSum = 0, _totalSum = 0, _totalMax = 0;
   double _gyroMax = 0, _accelMax = 0;
@@ -15,6 +16,7 @@ class LogSummary {
     _frames++;
     if (r.carrier?.className == 'carrier_ground') _ground++;
     if (r.carrier?.className == 'carrier_jump') _jump++;
+    if (r.ballSeen) _ball++;
     if (r.landing) _landing++;
     if (r.alarm) _alarms++;
     _gyroMax = math.max(_gyroMax, gyro);
@@ -39,9 +41,9 @@ class LogSummary {
         : 'rete ${f(_netSum / _timed)} ms, totale ${f(_totalSum / _timed)} ms (max ${f(_totalMax)})';
     final text =
         '$minutes:$seconds | $_frames frame (${f(sec > 0 ? _frames / sec : 0, 1)}/s) | $times | '
-        'ground $_ground, jump $_jump, nessuno ${_frames - _ground - _jump} | '
+        'ground $_ground, jump $_jump, nessuno ${_frames - _ground - _jump}, palla $_ball | '
         'landing $_landing, allarmi $_alarms | gyro max ${f(_gyroMax, 2)}, acc max ${f(_accelMax, 1)}';
-    _frames = _ground = _jump = _landing = _alarms = _timed = 0;
+    _frames = _ground = _jump = _landing = _alarms = _ball = _timed = 0;
     _netSum = _totalSum = _totalMax = _gyroMax = _accelMax = 0;
     return text;
   }

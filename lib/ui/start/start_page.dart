@@ -1,4 +1,5 @@
-// Schermata iniziale: scelte della sessione (modalità, log, qualità clip, orientamento) e "Avvia".
+// Schermata iniziale: scelte della sessione (modalità, rete, log, qualità clip, orientamento) e "Avvia".
+// Con la rete sul PC, "Avvia" apre prima la ricerca del PC (pc_search_page.dart).
 
 import 'dart:async'; // unawaited
 
@@ -8,12 +9,14 @@ import 'package:material_ui/material_ui.dart';
 import 'package:landing_detector/config/constants.dart';
 import 'package:landing_detector/logging/log_config.dart';
 import 'package:landing_detector/logging/log_file.dart';
+import 'package:landing_detector/remote/pc_discovery.dart';
 import 'package:landing_detector/settings/app_settings.dart';
 import 'package:landing_detector/ui/common/app_theme.dart';
 import 'package:landing_detector/ui/detection/detection_page.dart';
 import 'package:landing_detector/ui/start/app_logo.dart';
 import 'package:landing_detector/ui/start/mode_card.dart';
 import 'package:landing_detector/ui/start/option_row.dart';
+import 'package:landing_detector/ui/start/pc_search_page.dart';
 
 /// Chiave del pulsante Avvia, per trovarlo nei test (il testo cambia con la modalità).
 const kStartButtonKey = Key('start-button');
@@ -22,7 +25,10 @@ const kStartButtonKey = Key('start-button');
 class StartPage extends StatefulWidget {
   final bool useSensors;
 
-  const StartPage({super.key, this.useSensors = true});
+  /// Chi ascolta gli annunci dei PC (nei test un PcDiscovery senza socket).
+  final PcDiscovery Function() createDiscovery;
+
+  const StartPage({super.key, this.useSensors = true, this.createDiscovery = PcDiscovery.new});
 
   @override
   State<StartPage> createState() => _StartPageState();
@@ -67,6 +73,23 @@ class _StartPageState extends State<StartPage> {
   }
 
   Future<void> _runSession(AppSettings s) async {
+    if (s.network == NetworkChoice.pc) {
+      // Rete sul PC: prima si sceglie il PC. push<String> = la schermata restituisce una stringa
+      // (l'indirizzo) quando si chiude; null se l'utente torna indietro.
+      final address = await Navigator.of(context).push<String>(
+        MaterialPageRoute(
+          builder: (_) => PcSearchPage(
+            lastAddress: s.pcAddress,
+            manualHint: kPcAddressHint,
+            accent: modeColor(s.mode),
+            createDiscovery: widget.createDiscovery,
+          ),
+        ),
+      );
+      if (address == null || !mounted) return; // indietro: si resta nella schermata iniziale
+      s = s.copyWith(pcAddress: address);
+      setState(() => _settings = s); // la prossima volta si riparte da questo PC
+    }
     try {
       await s.save();
     } catch (e) {
@@ -103,7 +126,7 @@ class _StartPageState extends State<StartPage> {
     final options = _OptionsCard(settings: s, accent: accent, change: _change);
     final startButton = _StartButton(isTest: s.isTest, accent: accent, onPressed: _start);
     final footer = Text(
-      kUsePc ? 'Rete sul PC $kPcAddress' : 'Modello ${modelNameFor(s.orientation)}',
+      s.network == NetworkChoice.pc ? 'Rete sul PC: si sceglie dopo Avvia' : 'Modello ${modelNameFor(s.orientation)}',
       style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.outline),
     );
 
@@ -257,6 +280,21 @@ class _OptionsCard extends StatelessWidget {
         alignment: Alignment.topCenter,
         child: Column(
           children: [
+            OptionRow<NetworkChoice>(
+              icon: Icons.hub_outlined,
+              label: 'Rete',
+              help: switch (s.network) {
+                NetworkChoice.phone => 'Rete sul telefono: funziona ovunque',
+                NetworkChoice.pc => 'Rete più grande su un PC della stessa rete: lo scegli dopo Avvia',
+              },
+              value: s.network,
+              choices: const [
+                (value: NetworkChoice.phone, label: 'Telefono', icon: Icons.phone_android),
+                (value: NetworkChoice.pc, label: 'PC', icon: Icons.computer),
+              ],
+              onChanged: (v) => change((cur) => cur.copyWith(network: v)),
+              accent: accent,
+            ),
             OptionRow<OrientationChoice>(
               icon: Icons.screen_rotation_alt,
               label: 'Orientamento',

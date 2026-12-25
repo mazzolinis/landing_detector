@@ -37,6 +37,13 @@ Stessa rete, soglie e griglia di tool/replay_video.py: confidenza 0.25, IoU 0.5,
 rilevamenti; maschere a 1/4 della risoluzione della rete, senza il bordo del letterbox (frame
 1280x960 con la s a 1280 → griglia 320x240). Un riepilogo ogni 10 s sul terminale.
 
+Ricerca automatica (pipeline P, passo 6): ogni secondo il server manda in broadcast UDP, sulla porta 5006
+di ogni rete a cui è collegato il PC, un annuncio
+    "LDA1" | JSON {"v": 1, "name" (nome del PC), "port" (porta TCP), "model", "prec" ("FP16"/"FP32"),
+                   "busy" (true se un telefono è già collegato)}
+Il telefono ascolta sulla 5006 e prende l'indirizzo dal mittente del pacchetto. Nessun dato della
+partita viaggia nell'annuncio; --no-announce lo spegne (resta l'indirizzo a mano).
+
 La rete gira in FP16 (calcoli a 16 bit); con --fp32 si torna a 32 bit.
 
 Intoppi del Wi-Fi (pipeline P, punto 1 bis): sempre, anche senza --verbose, una riga "PAUSA" quando
@@ -46,9 +53,11 @@ di 300 ms ad arrivare tutto. Ora con i millesimi, da confrontare con le righe "L
 """
 
 import argparse
+import ipaddress
 import json
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -66,6 +75,8 @@ from replay_video import CONF, IOU, MAX_DET, content_rect, model_imgsz, parse_im
 
 MAGIC_FRAME = b"LDF1"
 MAGIC_RESULT = b"LDR1"
+MAGIC_ANNOUNCE = b"LDA1"
+ANNOUNCE_PERIOD_S = 1.0
 SUMMARY_PERIOD_S = 10.0
 STALL_NS = 300_000_000  # pausa nell'arrivo dei frame da segnalare (in azione)
 ROTATIONS = {90: cv2.ROTATE_90_CLOCKWISE, 180: cv2.ROTATE_180, 270: cv2.ROTATE_90_COUNTERCLOCKWISE}
@@ -154,6 +165,48 @@ def analyze(model, args, jpeg: bytes, head: dict) -> tuple[dict, bytes]:
               "ms": {"dec": round((t1 - t0) * 1000, 1), "net": round((t2 - t1) * 1000, 1),
                      "post": round((t3 - t2) * 1000, 1)}}
     return header, b"".join(packed)
+
+
+def broadcast_addresses() -> list[str]:
+    """Indirizzi di broadcast delle reti IPv4 del PC (Wi-Fi, cavo, hotspot…), letti da `ip -j addr`.
+    Uno per rete: un broadcast generico (255.255.255.255) uscirebbe solo dalla rete predefinita."""
+    try:
+        out = subprocess.run(["ip", "-j", "-4", "addr", "show", "up"], capture_output=True, text=True,
+                             timeout=2, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ["255.255.255.255"]
+    found = []
+    for iface in json.loads(out or "[]"):
+        if iface.get("ifname") == "lo":
+            continue
+        for a in iface.get("addr_info", []):
+            if a.get("family") != "inet":
+                continue
+            b = a.get("broadcast") or str(ipaddress.ip_network(f"{a['local']}/{a['prefixlen']}",
+                                                                strict=False).broadcast_address)
+            if b not in found:
+                found.append(b)
+    return found or ["255.255.255.255"]
+
+
+def announce_forever(args, state: dict):
+    """Thread dell'annuncio: un pacchetto al secondo su ogni rete; le reti si rileggono ogni 5 s
+    (es. il PC si collega all'hotspot dopo l'avvio del server)."""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+    targets, refreshed = [], 0.0
+    while True:
+        if time.time() - refreshed > 5:
+            targets, refreshed = broadcast_addresses(), time.time()
+        msg = MAGIC_ANNOUNCE + json.dumps({
+            "v": 1, "name": args.name, "port": args.port, "model": Path(args.model).stem,
+            "prec": f"FP{args.quantize}", "busy": state["busy"]}, separators=(",", ":")).encode()
+        for t in targets:
+            try:
+                sock.sendto(msg, (t, args.announce_port))
+            except OSError:
+                pass  # rete appena sparita: si riprova al giro dopo
+        time.sleep(ANNOUNCE_PERIOD_S)
 
 
 def serve_client(conn: socket.socket, model, args):
@@ -246,6 +299,9 @@ def main():
     ap.add_argument("--device", default=None, help="0 (GPU) o cpu; default: GPU se c'è")
     ap.add_argument("--fp32", action="store_true", help="calcoli a 32 bit invece di 16 (più lento; per confronti)")
     ap.add_argument("--port", type=int, default=5005)
+    ap.add_argument("--name", default=socket.gethostname(), help="nome mostrato dal telefono (default: nome del PC)")
+    ap.add_argument("--announce-port", type=int, default=5006, help="porta UDP dell'annuncio per la ricerca automatica")
+    ap.add_argument("--no-announce", action="store_true", help="non annunciarsi sulla rete (solo indirizzo a mano)")
     ap.add_argument("--verbose", action="store_true", help="una riga per frame")
     args = ap.parse_args()
 
@@ -266,10 +322,20 @@ def main():
 
     with socket.create_server(("0.0.0.0", args.port)) as server:
         print(f"In ascolto sulla porta {args.port} (Ctrl+C per uscire)", flush=True)
+        state = {"busy": False}
+        if not args.no_announce:
+            # daemon: il thread si chiude da solo con il programma (Ctrl+C)
+            threading.Thread(target=announce_forever, args=(args, state), daemon=True).start()
+            print(f"Annuncio come \"{args.name}\" sulla porta UDP {args.announce_port}, "
+                  f"reti {', '.join(broadcast_addresses())}", flush=True)
         while True:
             conn, addr = server.accept()
             print(f"Telefono collegato da {addr[0]}", flush=True)
-            serve_client(conn, model, args)  # un telefono alla volta
+            state["busy"] = True
+            try:
+                serve_client(conn, model, args)  # un telefono alla volta
+            finally:
+                state["busy"] = False
 
 
 if __name__ == "__main__":

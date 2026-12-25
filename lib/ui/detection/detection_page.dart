@@ -127,7 +127,11 @@ class _DetectionPageState extends State<DetectionPage> {
             task: YOLOTask.segment,
             controller: c.yolo,
             confidenceThreshold: 0.25,
-            streamingConfig: streamingConfigFor(active: false, calibrating: true),
+            streamingConfig: streamingConfigFor(
+              active: false,
+              calibrating: true,
+              pcAddress: widget.settings.usePc ? widget.settings.pcAddress : null,
+            ),
             onResult: c.onResult,
             onPerformanceMetrics: c.onPerformance,
             onModelError: c.onModelError,
@@ -175,7 +179,8 @@ class _DetectionPageState extends State<DetectionPage> {
               ),
             ),
 
-          // Livello 3b: bordo arancione fisso mentre non arrivano risultati (PC che non risponde).
+          // Livello 3b: bordo arancione fisso mentre non arrivano risultati (PC che non risponde);
+          // il suono parte solo se il collegamento è perso davvero (vedi kPcFailedAttemptsForSound).
           if (c.noResults)
             Positioned.fill(
               child: IgnorePointer(
@@ -204,7 +209,8 @@ class _DetectionPageState extends State<DetectionPage> {
                   Align(
                     alignment: const Alignment(0, -0.35),
                     child: MessageBox(
-                      '⚠ ${c.noResultsReason.toUpperCase()}\nnessun rilevamento, nessun allarme',
+                      '⚠ ${c.noResultsReason.toUpperCase()}\nnessun rilevamento, nessun allarme'
+                      '${c.pcFailedAttempts > 0 ? '\nriconnessione: ${c.pcFailedAttempts} tentativi falliti' : ''}',
                       color: Colors.deepOrange.shade900.withValues(alpha: 0.85),
                     ),
                   )

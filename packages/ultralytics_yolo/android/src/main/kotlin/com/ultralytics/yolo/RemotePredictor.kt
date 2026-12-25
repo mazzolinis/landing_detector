@@ -37,6 +37,13 @@
 // statistics carry the Wi-Fi link (signal, speed, band). Every answer says where its time went
 // (outbound / PC / return, see ClockSync); a frame answered after more than SLOW_FRAME_NS gets a line in
 // logcat and is counted in the statistics, to find out where the short Wi-Fi stalls happen.
+//
+// Reconnection (pipeline P, point 1): a connection is closed after 1 s with a frame and no answer
+// (ANSWER_TIMEOUT_NS) or at the first socket error. The first new attempt starts at once (next camera
+// frame) if the lost connection had answered, then one per second (RECONNECT_INTERVAL_NS). failedAttempts counts the attempts in a row that
+// gave nothing: a connect that fails, or a new connection closed before its first answer. Any answer
+// sets it back to 0. The app reads it (getRemoteLink) to tell a short Wi-Fi delay (no sound) from a
+// lost PC (warning sound).
 
 package com.ultralytics.yolo
 
@@ -55,6 +62,7 @@ import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 class RemotePredictor(val address: String, context: Context) {
     companion object {
@@ -90,6 +98,9 @@ class RemotePredictor(val address: String, context: Context) {
 
     /** True while the TCP connection to the PC is open. */
     val connected: Boolean get() = connection?.closed == false
+
+    /** Reconnection attempts in a row that gave no answer (0 = the PC answers). Camera and receiver threads. */
+    val failedAttempts = AtomicInteger(0)
 
     @Volatile private var connection: Connection? = null
     private var nextConnectNs = 0L // camera thread only
@@ -174,6 +185,7 @@ class RemotePredictor(val address: String, context: Context) {
         val pending = ArrayDeque<Pending>() // guarded by synchronized(pending)
         val clock = ClockSync() // receiver thread only
         @Volatile var closed = false
+        @Volatile var answered = false // at least one answer arrived on this connection
         val receiver = Thread({ receiveLoop(this) }, "LandingRemoteReceiver").apply { isDaemon = true }
 
         fun pendingCount() = synchronized(pending) { pending.size }
@@ -202,6 +214,8 @@ class RemotePredictor(val address: String, context: Context) {
             if (reason != null) {
                 Log.w(TAG, "Connessione al PC persa ($address): $reason")
                 for (st in allStats) st.addDisconnection()
+                // A connection that never answered was a failed attempt; one that answered was the loss itself.
+                if (!answered) failedAttempts.incrementAndGet()
             }
             try { socket.close() } catch (_: IOException) {} // also wakes up the receiver blocked on read
             synchronized(pending) { pending.clear() }
@@ -215,15 +229,20 @@ class RemotePredictor(val address: String, context: Context) {
     /**
      * Camera thread, before the bitmap conversion: true if a frame can be sent now (connected and fewer than
      * [maxInFlight] frames waiting; YOLOView passes 1 at rest, so the rest timer counts from the answer).
-     * Not connected: tries again at most once a second (connect waits up to CONNECT_TIMEOUT_MS).
+     * Not connected: the first attempt after a loss at once, then at most once a second (connect waits up
+     * to CONNECT_TIMEOUT_MS).
      */
     fun readyToSend(maxInFlight: Int = MAX_IN_FLIGHT): Boolean {
         activeSending = maxInFlight > 1
         var c = connection
         if (c != null && c.closed) {
             connection = null
+            // A connection that answered was lost: first attempt at once. One that never answered waits a
+            // second like a failed connect: with the cable (adb reverse) and the server off, adbd on the
+            // phone accepts the connection and closes it at once, so connect() never fails and without
+            // this wait the phone would reconnect (and encode a JPEG) at every camera frame.
+            nextConnectNs = if (c.answered) 0L else System.nanoTime() + RECONNECT_INTERVAL_NS
             c = null
-            nextConnectNs = System.nanoTime() + RECONNECT_INTERVAL_NS
         }
         if (c == null) {
             if (System.nanoTime() < nextConnectNs) return false
@@ -283,6 +302,7 @@ class RemotePredictor(val address: String, context: Context) {
             c
         } catch (e: IOException) {
             nextConnectNs = System.nanoTime() + RECONNECT_INTERVAL_NS
+            failedAttempts.incrementAndGet()
             if (connectFailures++ % 10 == 0) Log.w(TAG, "PC $address non raggiungibile: ${e.message}")
             null
         }
@@ -346,6 +366,8 @@ class RemotePredictor(val address: String, context: Context) {
         // next frame while this answer is still being converted.
         val id = header.getInt("id")
         val frame = c.takePending(id) ?: throw IOException("risposta per un frame sconosciuto ($id)")
+        c.answered = true // also a skipped frame: the PC is alive
+        failedAttempts.set(0)
         if (header.optBoolean("skipped")) {
             for (st in allStats) st.addSkipped()
             return null

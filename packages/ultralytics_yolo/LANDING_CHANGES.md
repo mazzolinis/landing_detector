@@ -92,6 +92,15 @@ Every change is marked with a `[landing_detector]` comment in the sources.
    split with the PC clock times of the answer (`clk`: `rx0`, `rx1`, `tx`) and an NTP-like offset
    (`ClockSync`). The frame header gains `act` (action/rest). The plugin manifest declares
    `WAKE_LOCK` and `ACCESS_WIFI_STATE` (normal permissions, no dialog).
+11. **Reconnection to the PC** (Android only, `RemotePredictor.kt`): after a lost connection the
+   first new attempt starts at once (then one per second, as before). `failedAttempts` counts the
+   attempts in a row that gave nothing (failed connect, or a new connection closed before its first
+   answer) and goes back to 0 with any answer. `YOLOViewController.getRemoteLink()` (new method
+   `getRemoteLink`, `YOLOView.remoteLinkState()`) returns `connected` and `failedAttempts` without
+   resetting anything, so the app can read it often. Only a connection that had answered gives the
+   immediate attempt: one closed before its first answer waits a second like a failed connect (with
+   `adb reverse` and the server off, adbd accepts and closes at once: without the wait the phone
+   reconnected at every camera frame).
 
 ## Known caveats
 

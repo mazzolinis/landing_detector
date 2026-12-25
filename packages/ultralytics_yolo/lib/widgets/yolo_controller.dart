@@ -250,6 +250,12 @@ class YOLOViewController {
   Future<Map<dynamic, dynamic>?> getRemoteStats() =>
       _invoke<Map<dynamic, dynamic>>('getRemoteStats');
 
+  /// [landing_detector] State of the link to the PC now (network on the PC, Android only; nothing is
+  /// reset, so it can be read often); null with the network on the phone. Keys: `connected`,
+  /// `failedAttempts` (reconnection attempts in a row that gave no answer, 0 = the PC answers).
+  Future<Map<dynamic, dynamic>?> getRemoteLink() =>
+      _invoke<Map<dynamic, dynamic>>('getRemoteLink');
+
   Future<void> stop() => _invoke('stop');
 
   Future<void> restartCamera() => _invoke('restartCamera');

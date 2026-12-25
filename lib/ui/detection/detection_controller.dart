@@ -23,6 +23,7 @@ import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/landing_logic.dart';
 import 'package:landing_detector/logic/mask_grid.dart';
 import 'package:landing_detector/logic/motion_monitor.dart';
+import 'package:landing_detector/logic/rate_meter.dart';
 import 'package:landing_detector/logic/result_watchdog.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:landing_detector/remote/remote_stats.dart';
@@ -72,12 +73,25 @@ class DetectionController extends ChangeNotifier {
   /// true mentre non arrivano risultati della rete: la schermata mostra l'avviso.
   bool get noResults => _watchdog.missing;
 
+  /// true quando il collegamento è perso davvero (non un ritardo breve): suona l'avviso.
+  bool get connectionLost => _watchdog.lost;
+
+  /// Rete sul PC: tentativi di riconnessione falliti di fila (0 = il PC risponde). Letto dal plugin
+  /// solo mentre mancano i risultati.
+  int pcFailedAttempts = 0;
+  bool _readingLink = false; // una lettura alla volta (il timer gira ogni 100 ms)
+
+  /// Server della rete sul PC per questa sessione (null = rete sul telefono).
+  String? get pcAddress => settings.usePc ? settings.pcAddress : null;
+
   /// Perché mancano i risultati, per il messaggio e il log.
-  String get noResultsReason => kUsePc ? 'il PC non risponde' : 'camera o rete ferme';
+  String get noResultsReason => settings.usePc ? 'il PC non risponde' : 'camera o rete ferme';
 
   // --- Misura del ritmo reale di analisi ---
-  DateTime? _lastResultAt;
-  double measuredHz = 0; // media mobile esponenziale delle analisi al secondo
+  final RateMeter _rate = RateMeter();
+
+  /// Analisi al secondo (media mobile); 0 mentre non arrivano risultati.
+  double get measuredHz => _rate.hz;
 
   // --- Frequenza variabile ---
   bool _activeMode = false; // modalità azione (analisi senza limite di frequenza)
@@ -180,7 +194,7 @@ class DetectionController extends ChangeNotifier {
     final thermal = describeThermal(info);
     debugPrint('RIEPILOGO $text | zona ${logic.zoneState.name} | $thermal');
     // Rete sul PC: una riga con le medie del collegamento (JPEG, banda, andata-ritorno, tempi del PC).
-    if (kUsePc) debugPrint('COLLEGAMENTO ${describeRemote(await yolo.getRemoteStats())}');
+    if (settings.usePc) debugPrint('COLLEGAMENTO ${describeRemote(await yolo.getRemoteStats())}');
     if (!_disposed) {
       _update(() {
         thermalText = thermal;
@@ -193,6 +207,7 @@ class DetectionController extends ChangeNotifier {
   /// hanno bisogno di qualche secondo) e guarda ogni 100 ms se i risultati arrivano.
   void _startWatchdog() {
     _watchdog.restart(DateTime.now());
+    pcFailedAttempts = 0;
     _watchdogTimer ??= Timer.periodic(const Duration(milliseconds: 100), (_) => _checkResults());
   }
 
@@ -201,23 +216,50 @@ class DetectionController extends ChangeNotifier {
     _watchdogTimer?.cancel();
     _watchdogTimer = null;
     _watchdog.restart(DateTime.now());
+    pcFailedAttempts = 0;
+    _rate.reset(); // non si analizza: ritmo 0
     _notify();
   }
 
-  /// Chiamata dal timer: avviso quando i risultati smettono di arrivare, suono ripetuto finché
-  /// mancano. La fine dell'avviso la decide onResult (arriva di nuovo un risultato).
+  /// Chiamata dal timer. Due livelli: quando i risultati smettono di arrivare, bordo e messaggio
+  /// (subito); quando il collegamento è perso davvero (tentativi di riconnessione falliti, o troppo
+  /// tempo), anche il suono, ripetuto finché manca. La fine la decide onResult (arriva un risultato).
   void _checkResults() {
     if (_disposed) return;
     final now = DateTime.now();
+    final s = (_watchdog.silence(now).inMilliseconds / 1000).toStringAsFixed(1);
     if (_watchdog.check(now, active: _activeMode)) {
-      final s = _watchdog.silence(now).inMilliseconds / 1000;
-      debugPrint('*** NESSUN RISULTATO da ${s.toStringAsFixed(1)} s ($noResultsReason): RILEVAMENTO FERMO ***');
+      debugPrint('*** NESSUN RISULTATO da $s s ($noResultsReason): RILEVAMENTO FERMO ***');
+      _rate.reset(); // la pillola mostra 0/s, non l'ultimo ritmo prima del buco
+      _notify();
+    }
+    if (!_watchdog.missing) return;
+    if (settings.usePc) unawaited(_readRemoteLink());
+    if (_watchdog.checkLost(now, pc: settings.usePc, failedAttempts: pcFailedAttempts)) {
+      final why = settings.usePc && pcFailedAttempts >= kPcFailedAttemptsForSound
+          ? '$pcFailedAttempts tentativi di riconnessione falliti'
+          : 'nessun risultato da $s s';
+      debugPrint('*** COLLEGAMENTO PERSO ($why): SUONO DI AVVISO ***');
       _lastWarningSound = now;
       unawaited(_playWarning());
       _notify();
-    } else if (_watchdog.missing && now.difference(_lastWarningSound) >= kNoResultSoundRepeat) {
+    } else if (_watchdog.lost && now.difference(_lastWarningSound) >= kNoResultSoundRepeat) {
       _lastWarningSound = now;
       unawaited(_playWarning());
+    }
+  }
+
+  /// Legge dal plugin i tentativi di riconnessione falliti (rete sul PC). Asincrona: il valore
+  /// nuovo vale dal giro successivo del timer (100 ms dopo).
+  Future<void> _readRemoteLink() async {
+    if (_readingLink) return;
+    _readingLink = true;
+    try {
+      final link = await yolo.getRemoteLink();
+      final n = (link?['failedAttempts'] as num?)?.toInt() ?? 0;
+      if (!_disposed && n != pcFailedAttempts) _update(() => pcFailedAttempts = n);
+    } finally {
+      _readingLink = false;
     }
   }
 
@@ -308,7 +350,7 @@ class DetectionController extends ChangeNotifier {
     LogConfig.full = full;
     debugPrint('*** LOG → ${full ? 'completo' : 'ridotto'} ***');
     // I tempi del plugin ("LandingTiming") seguono il livello del log.
-    yolo.setStreamingConfig(streamingConfigFor(active: _activeMode, calibrating: _zoneMasksOn));
+    yolo.setStreamingConfig(streamingConfigFor(active: _activeMode, calibrating: _zoneMasksOn, pcAddress: pcAddress));
   }
 
   /// Pulsante: segna nel log che QUI c'è un landing (per confrontarlo con l'allarme automatico).
@@ -328,7 +370,8 @@ class DetectionController extends ChangeNotifier {
     if (logic.zoneState == ZoneState.gaveUp) _wakeUp(); // per disegnare serve vedere il campo
     // Griglia se non se ne conosce ancora una: frame 4:3, una cella ogni 4 pixel del frame
     // (160x120 in orizzontale, 120x160 in verticale con imgsz 640; 320x240 con la rete sul PC).
-    final long = kSessionAnalysisResolution.width ~/ 4, short = kSessionAnalysisResolution.height ~/ 4;
+    final res = analysisResolutionFor(usePc: settings.usePc);
+    final long = res.width ~/ 4, short = res.height ~/ 4;
     _update(() {
       logic.startEditing(fallbackW: portrait ? short : long, fallbackH: portrait ? long : short);
       tool = logic.displayZoneCells == 0 ? BrushTool.trace : BrushTool.add;
@@ -403,18 +446,22 @@ class DetectionController extends ChangeNotifier {
   /// Chiamata da YOLOView ogni volta che la rete ha analizzato un frame.
   void onResult(List<YOLOResult> results) {
     if (_disposed) return; // schermata già chiusa: niente allarmi né comandi alla camera
-    _measureRate();
+    _rate.tick(DateTime.now());
 
     final now = DateTime.now();
     // Fine di un buco senza risultati. Se si stava calibrando, la calibrazione riparte da capo: il
     // buco non deve contare come tentativo fallito né consumare il tempo massimo.
+    final wasLost = _watchdog.lost;
     final gap = _watchdog.resultArrived(now);
     if (gap != null) {
       final restart = logic.zoneState == ZoneState.calibrating;
+      final attempts = pcFailedAttempts > 0 ? ', $pcFailedAttempts tentativi di riconnessione falliti' : '';
       debugPrint(
         '*** RISULTATI DI NUOVO dopo ${(gap.inMilliseconds / 1000).toStringAsFixed(1)} s senza'
+        '${wasLost ? ' (collegamento perso$attempts)' : ' (solo ritardo, senza suono$attempts)'}'
         '${restart ? ' (calibrazione ripartita da capo)' : ''} ***',
       );
+      pcFailedAttempts = 0;
       if (restart) logic.startCalibration();
     }
     final still = _motion.isStill(now);
@@ -475,17 +522,6 @@ class DetectionController extends ChangeNotifier {
     debugPrint('logica: ${report.describe()}');
   }
 
-  /// Ritmo reale di analisi: 1 / (tempo dall'ultimo risultato), filtrato con una media mobile.
-  void _measureRate() {
-    final now = DateTime.now();
-    final last = _lastResultAt;
-    _lastResultAt = now;
-    if (last == null) return;
-    final dtMs = now.difference(last).inMilliseconds;
-    if (dtMs <= 0) return;
-    measuredHz = 0.8 * measuredHz + 0.2 * (1000 / dtMs);
-  }
-
   /// Frequenza alta se c'è gioco in vista, cioè un portatore o la palla (o c'era fino a kActiveHold
   /// fa), bassa altrimenti.
   void _updateFrequency(bool playInSight) {
@@ -503,7 +539,7 @@ class DetectionController extends ChangeNotifier {
       }
       _activeMode = wantActive;
       _zoneMasksOn = wantZoneMasks;
-      yolo.setStreamingConfig(streamingConfigFor(active: wantActive, calibrating: wantZoneMasks));
+      yolo.setStreamingConfig(streamingConfigFor(active: wantActive, calibrating: wantZoneMasks, pcAddress: pcAddress));
     }
   }
 

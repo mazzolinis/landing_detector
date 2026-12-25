@@ -179,6 +179,11 @@ class YOLOView @JvmOverloads constructor(
     /** [landing_detector] Statistics of the connection to the PC since the previous call (null = local network). */
     fun takeRemoteStats(): Map<String, Any>? = remotePredictor?.takeStats()
 
+    /** [landing_detector] State of the link to the PC, read often by the app (nothing is reset); null = local network. */
+    fun remoteLinkState(): Map<String, Any>? = remotePredictor?.let {
+        mapOf("connected" to it.connected, "failedAttempts" to it.failedAttempts.get())
+    }
+
     /** [landing_detector] The remote predictor for [address] (null = local network), reusing the open one. */
     private fun remotePredictorFor(address: String?): RemotePredictor? {
         val current = remotePredictor

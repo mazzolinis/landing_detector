@@ -49,20 +49,22 @@ String modelNameFor(OrientationChoice orientation) => switch (orientation) {
 /// Risoluzione dei frame passati alla rete: 4:3 come l'anteprima, lato lungo = imgsz.
 const Size kAnalysisResolution = Size(kModelSize * 1.0, kModelSize * 0.75);
 
-/// Rete sul PC (pipeline P, prototipo P1): indirizzo "host:porta" del server sul PC
-/// (landing_detector/server/landing_server.py), scelto alla COMPILAZIONE:
-///   flutter run --dart-define=PC_ADDRESS=192.168.1.20:5005        (Wi-Fi / hotspot)
-///   adb reverse tcp:5005 tcp:5005  e  --dart-define=PC_ADDRESS=127.0.0.1:5005   (cavo USB)
-/// Vuoto (default) = rete sul telefono, come sempre. Più avanti diventerà una scelta della
-/// schermata iniziale (P, passo 6). Il modello del telefono resta caricato anche in modalità PC.
-const String kPcAddress = String.fromEnvironment('PC_ADDRESS');
-const bool kUsePc = kPcAddress != '';
+/// Rete sul PC (pipeline P): il PC si sceglie dopo "Avvia" (schermata di ricerca). Il server
+/// (landing_detector/server/landing_server.py) si annuncia ogni secondo in broadcast UDP su
+/// [kDiscoveryPort]; il telefono lo mostra finché lo sente, e lo dimentica dopo [kPcForgetAfter].
+const int kDiscoveryPort = 5006;
+const Duration kPcForgetAfter = Duration(milliseconds: 3500); // ~3 annunci persi
+const int kDefaultPcPort = 5005; // porta TCP del server, se l'indirizzo a mano non la dice
+
+/// Indirizzo proposto per l'inserimento a mano la prima volta (poi si propone l'ultimo usato).
+/// Facoltativo, alla compilazione: --dart-define=PC_ADDRESS=127.0.0.1:5005 (cavo USB con adb reverse).
+const String kPcAddressHint = String.fromEnvironment('PC_ADDRESS', defaultValue: '127.0.0.1:5005');
 
 /// Frame mandati al PC: 1280x960 (4:3), per la rete s a 1280 → griglia delle maschere 320x240.
 const Size kRemoteAnalysisResolution = Size(1280, 960);
 
-/// Risoluzione dei frame analizzati in questa sessione (telefono o PC).
-const Size kSessionAnalysisResolution = kUsePc ? kRemoteAnalysisResolution : kAnalysisResolution;
+/// Risoluzione dei frame analizzati in una sessione con la rete sul telefono o sul PC.
+Size analysisResolutionFor({required bool usePc}) => usePc ? kRemoteAnalysisResolution : kAnalysisResolution;
 
 /// Frequenza di analisi variabile (inferenze al secondo):
 /// - "riposo": né portatore né palla in vista → si analizza poco, il telefono si scalda meno;
@@ -94,7 +96,19 @@ const Duration kNoResultTimeoutActive = Duration(milliseconds: 500);
 const Duration kNoResultTimeoutIdle = Duration(milliseconds: 1500);
 const Duration kNoResultStartGrace = Duration(seconds: 5);
 
-/// Finché i risultati mancano, il suono di avviso si ripete ogni kNoResultSoundRepeat.
+/// Suono dell'avviso. Bordo arancione e messaggio compaiono subito (dicono il vero: in quel tempo un
+/// landing non verrebbe visto); il suono solo quando il collegamento è perso davvero, non per un
+/// ritardo del Wi-Fi (il 21/12 col Wi-Fi di casa due buchi di 0.7–0.8 s l'hanno fatto suonare).
+/// - rete sul PC: dopo kPcFailedAttemptsForSound tentativi di riconnessione falliti di fila. Il
+///   telefono chiude la connessione dopo 1 s senza risposta, riprova subito e poi una volta al
+///   secondo: ~2 s col server spento, ~4.5 s col Wi-Fi bloccato. In ogni caso dopo
+///   kNoResultSoundAfterPc senza risultati (es. camera ferma: nessun tentativo da contare);
+/// - rete sul telefono: dopo kNoResultSoundAfter senza risultati.
+const int kPcFailedAttemptsForSound = 3;
+const Duration kNoResultSoundAfterPc = Duration(seconds: 5);
+const Duration kNoResultSoundAfter = Duration(seconds: 2);
+
+/// Finché il collegamento resta perso, il suono di avviso si ripete ogni kNoResultSoundRepeat.
 const Duration kNoResultSoundRepeat = Duration(seconds: 5);
 
 // ============================================================================================

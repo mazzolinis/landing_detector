@@ -472,6 +472,8 @@ class YOLOPlatformView(
                 "getThermalInfo" -> result.success(thermalInfo())
                 // [landing_detector] Averages of the connection to the PC since the previous call (null = local network).
                 "getRemoteStats" -> result.success(yoloView.takeRemoteStats())
+                // [landing_detector] Link to the PC now (connected, failed reconnection attempts); null = local network.
+                "getRemoteLink" -> result.success(yoloView.remoteLinkState())
                 "setShowOverlays" -> {
                     val visible = call.argument<Boolean>("visible")
                     if (visible != null) {

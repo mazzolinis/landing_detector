@@ -6,6 +6,9 @@
     <!-- Rete sul PC (pipeline P): connessione TCP al server sul PC. Permesso "normale": Android lo
          concede da solo all'installazione, senza finestra. (In debug c'è già, in release no.) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Ricerca dei PC (rete sul PC): ricevere gli annunci broadcast del server. Permesso "normale":
+         concesso all'installazione, nessuna domanda all'utente. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
     <application
         android:label="landing_detector"

@@ -17,7 +17,9 @@ void showSettingsSheet(BuildContext pageContext, DetectionController controller)
     context: pageContext,
     builder: (context) => StatefulBuilder(
       builder: (context, setSheetState) => SafeArea(
-        child: Padding(
+        // Scorrevole: in orizzontale il pannello ha poco spazio in altezza (~200 pixel) e una riga
+        // che va a capo non deve far sbordare il contenuto.
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(16),
           child: Column(
             mainAxisSize: MainAxisSize.min,

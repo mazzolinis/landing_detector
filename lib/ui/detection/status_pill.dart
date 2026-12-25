@@ -7,7 +7,8 @@ import 'package:landing_detector/logic/frame_report.dart';
 import 'package:landing_detector/logic/zone_state.dart';
 import 'package:landing_detector/ui/detection/detection_controller.dart';
 
-/// Pillola: pallino colorato + stato della zona; in Test anche ritmo e temperatura.
+/// Pillola: pallino colorato + stato della zona; in Test anche ritmo e temperatura. Con la rete sul
+/// PC, un'icona del computer col colore del collegamento (vedi [pcLinkColor]).
 /// In Test toccandola si apre/chiude il pannello dei dettagli.
 ///
 /// È uno StatefulWidget perché "dettagli aperti sì/no" riguarda solo la grafica: lo stato vive
@@ -33,6 +34,14 @@ class _StatusAreaState extends State<StatusArea> {
     ZoneState.editing => ('DISEGNO ZONA', Colors.lightGreenAccent),
     ZoneState.gaveUp => ('ANALISI FERMA', Colors.grey),
   };
+
+  /// Colore dell'icona del PC: bianco = risponde, arancione = risultati in ritardo (avviso senza
+  /// suono), rosso = collegamento perso (avviso con suono).
+  static Color pcLinkColor(DetectionController c) => c.connectionLost
+      ? Colors.redAccent
+      : c.noResults
+      ? Colors.orange
+      : Colors.white70;
 
   @override
   Widget build(BuildContext context) {
@@ -71,6 +80,10 @@ class _StatusAreaState extends State<StatusArea> {
           children: [
             Icon(Icons.circle, size: 12, color: color),
             const SizedBox(width: 8),
+            if (c.settings.usePc) ...[
+              Icon(Icons.computer, size: 16, color: pcLinkColor(c)),
+              const SizedBox(width: 6),
+            ],
             // Flexible: se il testo è più largo dello spazio va a capo invece di uscire dallo schermo.
             Flexible(
               child: Text(parts.join(' · '), style: const TextStyle(color: Colors.white, fontSize: 14)),

@@ -136,20 +136,25 @@ python landing_detector/server/landing_server.py --model models/landing_s_1280_v
 The network runs in FP16 (16-bit, about 1.6 times faster with practically the same detections); add
 `--fp32` to go back to 32-bit for comparisons.
 
-Then build the app with the PC address (for now a build option, not a setting):
+On the phone choose **Rete: PC** in the start screen and press Avvia: a search screen lists the PCs
+running the server on the same network (phone hotspot or same Wi-Fi), with name, address, model and
+precision; the last PC used is chosen again as soon as it is heard. Press **Collega** to start.
+The server announces itself every second with a UDP broadcast on port 5006 (`--name` changes the
+name shown, `--no-announce` turns it off). If the network blocks broadcasts, or with the USB cable,
+choose **Indirizzo a mano**:
 
 ```bash
-flutter run --dart-define=PC_ADDRESS=192.168.1.20:5005          # Wi-Fi / hotspot (PC IP: hostname -I)
-adb reverse tcp:5005 tcp:5005                                    # or USB cable:
-flutter run --dart-define=PC_ADDRESS=127.0.0.1:5005
+adb reverse tcp:5005 tcp:5005     # USB cable, then type 127.0.0.1:5005 on the phone
 ```
+
+The address proposed the first time can be set at build time with
+`--dart-define=PC_ADDRESS=host:port` (default `127.0.0.1:5005`).
 
 Frames are 1280x960 JPEG (quality 85, ~130 KB, ~35 Mbit/s at 30 frames/s), at most 2 waiting for an
 answer (1 at rest); each answer goes to the app as soon as it arrives. The
 phone logs averages every 10 s (`adb logcat -s LandingRemote`: answers/s, JPEG time and size,
 bandwidth, round trip, latency, PC times), the server prints its own. The same averages go into the
-app's session log (Test mode) as a `COLLEGAMENTO` line after each `RIEPILOGO`. Without the define the app
-uses the network on the phone as before.
+app's session log (Test mode) as a `COLLEGAMENTO` line after each `RIEPILOGO`.
 
 Short Wi-Fi stalls: during the session the phone asks Android for low-latency Wi-Fi (no Wi-Fi power
 save, fewer scans; effective only when the phone is connected to a router, not as a hotspot). The
@@ -160,10 +165,17 @@ after sending (`LENTI`, with where the time of the worst one went). Each slow fr
 milliseconds) when, during action, no data arrives for more than 300 ms: compare the two by time.
 
 If no result arrives for 0.5 s during action (1.5 s at rest, 5 s after the start), in both modes the
-screen gets an orange border and the message "il PC non risponde" / "camera o rete ferme", and a
-warning sound (different from the landing alarm) repeats every 5 s; it ends by itself with the
-first new result. A calibration interrupted this way starts again from scratch when results come
-back (the gap does not count as a failed attempt). Log lines: `NESSUN RISULTATO`, `RISULTATI DI NUOVO`.
+screen gets an orange border and the message "il PC non risponde" / "camera o rete ferme". The
+warning sound (different from the landing alarm, repeated every 5 s) starts only when the link is
+really lost: with the network on the PC after 3 failed reconnection attempts in a row (the phone
+drops a connection after 1 s without an answer, tries again at once, then once a second: ~2 s with
+the server off), or anyway after 5 s without results; with the network on the phone after 2 s. A
+short Wi-Fi delay therefore shows the border but stays silent. In PC mode the status pill shows a
+computer icon: white = the PC answers, orange = results late, red = link lost (with sound); the
+message counts the failed attempts. Everything ends by itself with the first new result. A
+calibration interrupted this way starts again from scratch when results come back (the gap does
+not count as a failed attempt). Log lines: `NESSUN RISULTATO`, `COLLEGAMENTO PERSO` (sound),
+`RISULTATI DI NUOVO`.
 
 ## Model
 
